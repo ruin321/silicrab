@@ -47,6 +47,12 @@ jobs:
       - name: build initramfs
         run: ./image/build-image.sh image/out
 
+      - name: build bootable ISO (GRUB, BIOS + UEFI)
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
+          ./image/build-iso.sh image/out
+
       - name: boot smoke test (QEMU, serial)
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-x86
@@ -68,13 +74,16 @@ jobs:
 
       - name: pack
         run: |
-          ver="${GITHUB_REF_NAME#v}"
-          [ -z "$ver" ] && ver=0.1
-          tar -C image -cJf "silicrab-live-${ver}.tar.xz" \
-            out run-qemu.sh build-image.sh kernel-config.sh init scrab.toml recipes README.md
+          # image release version lives in one place, so a workflow_dispatch run
+          # never names its artifacts after the branch ("main")
+          live_ver=0.1
+          scrab_ver=$(sed -n 's/.*scrabVersion = "\(.*\)".*/\1/p' scrab/util.go)
+          echo "live=${live_ver} scrab=${scrab_ver}"
+          tar -C image -cJf "silicrab-live-${live_ver}.tar.xz" \
+            out run-qemu.sh build-image.sh build-iso.sh kernel-config.sh init scrab.toml recipes README.md
           tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
               --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
-              -cJf "silicrab-${ver}-src.tar.xz" .
+              -cJf "silicrab-${scrab_ver}-src.tar.xz" .
           ls -lh *.tar.xz
 
       - uses: actions/upload-artifact@v4
@@ -85,6 +94,7 @@ jobs:
             silicrab-*-src.tar.xz
             image/out/bzImage
             image/out/silicrab-initramfs.cpio.gz
+            image/out/silicrab-live-*.iso
             boot.log
 
       - name: publish release
@@ -96,6 +106,7 @@ jobs:
             silicrab-*-src.tar.xz
             image/out/bzImage
             image/out/silicrab-initramfs.cpio.gz
+            image/out/silicrab-live-*.iso
           body: |
             Silicrab Linux live image (SiC).
 
