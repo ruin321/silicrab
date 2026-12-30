@@ -31,19 +31,22 @@ jobs:
         run: CGO_ENABLED=0 go build -trimpath -o ../bin/scrab .
 
       - name: fetch kernel
+        # keep the 1.3 GB kernel tree out of the workspace, otherwise the source
+        # tarball picks it up
         run: |
+          cd "$RUNNER_TEMP"
           curl -sSL -o linux-6.6.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz
           tar xf linux-6.6.tar.xz
           echo "kernel tree: $(du -sh linux-6.6 | cut -f1)"
 
       - name: configure and build kernel
         run: |
-          cd linux-6.6
-          ../image/kernel-config.sh .
+          cd "$RUNNER_TEMP/linux-6.6"
+          "$GITHUB_WORKSPACE/image/kernel-config.sh" .
           make -j"$(nproc)" bzImage
-          mkdir -p ../image/out
-          cp arch/x86/boot/bzImage ../image/out/bzImage
-          cp .config ../image/out/kernel.config
+          mkdir -p "$GITHUB_WORKSPACE/image/out"
+          cp arch/x86/boot/bzImage "$GITHUB_WORKSPACE/image/out/bzImage"
+          cp .config "$GITHUB_WORKSPACE/image/out/kernel.config"
 
       - name: build initramfs
         run: ./image/build-image.sh image/out
@@ -85,7 +88,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           tar -C image -cJf "$RUNNER_TEMP/out/silicrab-live-${live_ver}.tar.xz" \
             out run-qemu.sh build-image.sh build-iso.sh kernel-config.sh init scrab.toml recipes README.md
-          XZ_OPT=-T0 tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
+          XZ_OPT=-T0 tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' --exclude='linux-6.6*' --exclude='boot.log' \
               --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
               -cJf "$RUNNER_TEMP/out/silicrab-${scrab_ver}-src.tar.xz" .
           mv "$RUNNER_TEMP/out/"*.tar.xz .
