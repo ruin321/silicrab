@@ -594,6 +594,7 @@ func (s *Solver) Execute(plan *Plan, headers map[string]*SCBHeader, opts ExecOpt
 		// marked degraded (dpkg calls this half-configured) and `scrab check`
 		// reports it. Rolling back here would delete files the script already
 		// registered elsewhere, which is worse than a degraded install.
+		noteMissingLibc(s.cfg, pkg.Name, h.Manifest)
 		ranPost, err := runForeignScripts(s.cfg, pkg.Name, hookPost)
 		if err != nil {
 			s.markDegraded(pkg)
@@ -631,6 +632,29 @@ func registerAlternatives(cfg *Config, p *Package) error {
 		alts = append(alts, altEntry{Prio: prio, Link: parts[1], Path: parts[2], Name: parts[3], Pkg: p.Name})
 	}
 	return storeAlternatives(cfg, p.Name, alts)
+}
+
+// noteMissingLibc says out loud what exec will say anyway: a foreign binary
+// whose ELF interpreter is not in this rootfs cannot run. 0.1 ships no libc at
+// all, so a Debian package installed here is storage, not a working program.
+func noteMissingLibc(cfg *Config, name string, m Manifest) {
+	if len(m) == 0 {
+		return
+	}
+	seen := map[string]bool{}
+	for _, ent := range m {
+		if ent.Type != 'f' || ent.Mode&0111 == 0 {
+			continue
+		}
+		f, err := elfInterp(cfg.Path(ent.Path))
+		if err != nil || f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		if _, err := os.Stat(cfg.Path(f)); err != nil {
+			warn("%s: needs %s, which this rootfs does not have yet (0.1 ships no libc, so foreign glibc binaries cannot run)", name, f)
+		}
+	}
 }
 
 func removeStale(cfg *Config, oldM, newM Manifest) {

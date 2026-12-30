@@ -68,6 +68,20 @@ ln -sf sx "$stage/bin/sh"
 ln -sf ../bin/sx "$stage/sbin/init"
 install -m755 "$SCRAB" "$stage/bin/scrab"
 
+# TLS needs a trust store.  A rootfs without /etc/ssl/certs makes every https
+# repository fail with `x509: certificate signed by unknown authority`, so the
+# CA bundle comes along; CA_CERT_PATH lets a build host point at another copy.
+CA_BUNDLE=${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+mkdir -p "$stage/etc/ssl/certs"
+if [ -r "$CA_BUNDLE" ]; then
+    install -m644 "$CA_BUNDLE" "$stage/etc/ssl/certs/ca-certificates.crt"
+else
+    echo "warning: no CA bundle at $CA_BUNDLE -- https repositories will not verify" >&2
+fi
+# Debian/Ubuntu refugees expect these two to point at the bundle as well
+ln -sf /etc/ssl/certs/ca-certificates.crt "$stage/etc/ssl/certs/ca-certificates.crt.1" 2>/dev/null || true
+rm -f "$stage/etc/ssl/certs/ca-certificates.crt.1"
+
 # PID 1 is `sx init` itself (/sbin/init -> ../bin/sx): it mounts /proc, /sys,
 # /dev, sets the hostname, runs `scrab sync`, attaches a login shell to the
 # console, and idles instead of exiting when no console exists (a runtime that

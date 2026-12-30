@@ -36,6 +36,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 	"time"
 )
 
@@ -258,10 +260,39 @@ func decompressStream(name string, r io.Reader) (io.ReadCloser, error) {
 	case strings.HasSuffix(name, ".gz"):
 		return gzip.NewReader(r)
 	case strings.HasSuffix(name, ".xz"):
-		return pipeCmd(r, "xz", "-dc")
+		// our own userland has no xz applet, so decode in-process when the
+		// external tool is missing (scrab stays self-contained)
+		if _, err := exec.LookPath("xz"); err == nil {
+			return pipeCmd(r, "xz", "-dc")
+		}
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		xr, err := xz.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		return io.NopCloser(xr), nil
 	case strings.HasSuffix(name, ".zst"):
-		return pipeCmd(r, "zstd", "-dc")
+		// jammy-era .deb members are control.tar.zst / data.tar.zst, so this
+		// one has to work without a zstd helper too
+		if _, err := exec.LookPath("zstd"); err == nil {
+			return pipeCmd(r, "zstd", "-dc")
+		}
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		zr, err := zstd.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		return io.NopCloser(zr.IOReadCloser()), nil
 	case strings.HasSuffix(name, ".bz2"):
+		if _, err := exec.LookPath("bzip2"); err != nil {
+			return nil, fmt.Errorf("%s: bzip2 is not available in this rootfs", name)
+		}
 		return pipeCmd(r, "bzip2", "-dc")
 	case strings.HasSuffix(name, ".tar"):
 		return io.NopCloser(r), nil
@@ -845,7 +876,8 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 	// 2. Packages, in order of preference
 	var pkgsPath string
 	var lastErr error
-	for _, ext := range []string{"xz", "gz", ""} {
+	// gz first: it is always published and needs no helper binary at all
+	for _, ext := range []string{"gz", "xz", ""} {
 		rel := comp + "/binary-" + arch + "/Packages"
 		if ext != "" {
 			rel += "." + ext

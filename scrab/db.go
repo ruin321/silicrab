@@ -471,7 +471,7 @@ func fetchTo(src, dest string) error {
 	client := &http.Client{Timeout: 120 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch %s: %w", src, err)
+		return fmt.Errorf("fetch %s: %w", src, fetchHint(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -488,6 +488,20 @@ func fetchTo(src, dest string) error {
 	}
 	out.Close()
 	return os.Rename(tmp, dest)
+}
+
+// fetchHint turns the two failures people actually hit inside a fresh rootfs
+// into something actionable instead of a bare TLS/DNS message.
+func fetchHint(err error) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "x509") || strings.Contains(msg, "certificate"):
+		return fmt.Errorf("%w\n  hint: no usable CA bundle -- put one at /etc/ssl/certs/ca-certificates.crt "+
+			"(Silicrab 0.1 rootfs images from now on ship it; older ones do not), or set SSL_CERT_FILE", err)
+	case strings.Contains(msg, "no such host") || strings.Contains(msg, "server misbehaving"):
+		return fmt.Errorf("%w\n  hint: DNS is not resolving -- check /etc/resolv.conf inside the container", err)
+	}
+	return err
 }
 
 func encodeB64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
