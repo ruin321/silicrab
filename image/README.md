@@ -73,3 +73,15 @@ tar xf linux-6.6.tar.xz && cd linux-6.6
 ## 和 Ubuntu 的关系
 
 镜像里没有一行 Ubuntu 用户空间代码：busybox 是独立实现，scrab 是自己的 Go 二进制，`helloapp`/`suite` 是本地 recipe 现场编译的，内核是 kernel.org 的 linux-6.6 用本项目配置编的。唯一复用的系统组件是宿主编译器（构建期用），发行版运行时零依赖。
+
+## 容器 rootfs（Droidspaces / chroot 用）
+
+`build-rootfs.sh` 从同一套 busybox + scrab + 本地仓库打一个**容器 rootfs**（顶层就是 /bin /sbin /etc /usr，不是 initramfs），可以直接给 Droidspaces、proot、chroot 当 rootfs 装：
+
+```bash
+./build-rootfs.sh out
+# 得到 out/silicrab-rootfs-0.1.tar.xz
+```
+
+进去以后 `scrab sync` / `scrab install -y suite` 都照常工作。`/sbin/init` 是个短脚本：`scrab sync` 一次然后 exec `/bin/sh -l`。
+注意这个 rootfs 里只有静态 busybox，**还没有 libc**，所以只能跑静态二进制；glibc 那条线走 `lfs/`。
