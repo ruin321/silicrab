@@ -1,0 +1,4 @@
+#!/bin/bash
+# the 0.1 rootfs has no libc, so on arm64 the demo is a shell script instead of
+# a compiled C program (busybox ash is the interpreter)
+install -Dm755 "$startdir/helloapp.sh" "$pkgdir/usr/bin/helloapp"

@@ -1,0 +1,9 @@
+[package]
+name        = "helloapp"
+version     = "1.0"
+release     = 1
+arch        = "aarch64"
+description = "Demo program (shell) that runs inside the Silicrab rootfs on ARM64"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["demo"]
