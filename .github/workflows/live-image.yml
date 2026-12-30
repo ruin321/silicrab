@@ -80,11 +80,15 @@ jobs:
           live_ver=0.1
           scrab_ver=$(sed -n 's/.*scrabVersion = "\(.*\)".*/\1/p' scrab/util.go)
           echo "live=${live_ver} scrab=${scrab_ver}"
-          tar -C image -cJf "silicrab-live-${live_ver}.tar.xz" \
+          # write the archives outside the tree: a tarball created inside the
+          # directory it archives makes tar fail with "file changed as we read it"
+          mkdir -p "$RUNNER_TEMP/out"
+          tar -C image -cJf "$RUNNER_TEMP/out/silicrab-live-${live_ver}.tar.xz" \
             out run-qemu.sh build-image.sh build-iso.sh kernel-config.sh init scrab.toml recipes README.md
-          tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
+          tar -T0 --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
               --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
-              -cJf "silicrab-${scrab_ver}-src.tar.xz" .
+              -cJf "$RUNNER_TEMP/out/silicrab-${scrab_ver}-src.tar.xz" .
+          mv "$RUNNER_TEMP/out/"*.tar.xz .
           ls -lh *.tar.xz
 
       - uses: actions/upload-artifact@v4
