@@ -23,7 +23,7 @@ check() { # name expected command...
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-if [ "$("$sx" --applets | wc -w)" = 55 ]; then echo "ok   applet count"; else echo "FAIL applet count"; fail=1; fi
+if [ "$("$sx" --applets | wc -w)" = 56 ]; then echo "ok   applet count"; else echo "FAIL applet count"; fail=1; fi
 check "echo+arith-free" "a b" "$sx" echo a b
 check "pipe" "3" "$sx" sh -c 'printf "a\nb\nc\n" | wc -l'
 check "redir" "hi" "$sx" sh -c 'echo hi > '"$tmp"'/f; cat '"$tmp"'/f'

@@ -24,6 +24,10 @@ func cmdInit(args []string) int {
 		say("silicrab init: hostname " + name)
 	}
 
+	// The runtime gives us an interface and a DHCP server, not a configured
+	// network: bring it up ourselves so https repositories work.
+	ensureNetwork()
+
 	os.Setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin")
 	os.Setenv("HOME", "/root")
 	os.Setenv("TERM", "xterm")

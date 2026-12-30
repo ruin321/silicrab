@@ -63,6 +63,20 @@ umount uname uniq wc which whoami yes
 `cut -d -f`、`find -name -type -maxdepth`、`stat`、`df`、`du -s -h`、`ps`、
 `kill -SIG`、`test`/`[` 的 `-e -f -d -r -w -x -z -n -s` 与整数比较。
 
+## 网络：自己的 DHCP 客户端
+
+容器运行时只会给你一个网卡和一个 DHCP 服务器，剩下的要自己配。sx 带一个不依赖外部
+工具的 DHCP 客户端（`sx dhcp eth0`，AF_PACKET 手搓 BOOTP + 自己发 REQUEST）：
+
+1. 广播 DISCOVER，收 OFFER，再 REQUEST 收 ACK
+2. 用 ioctl 配地址与掩码（`SIOCSIFADDR` / `SIOCSIFNETMASK`），把网卡 up 起来
+3. 用 netlink（`RTM_NEWROUTE`）加默认路由
+4. 把租约里的 DNS 写进 `/etc/resolv.conf`
+
+`init` 启动时如果发现网卡还没有 IPv4 地址，会自动跑一次；没拿到租约也不会卡住启动。
+没有它，容器里就是"有网卡、没地址、没路由"，`scrab sync https://...` 直接报
+`network is unreachable`。
+
 ## init
 
 `/sbin/init` 就是 `sx init`：
@@ -70,9 +84,10 @@ umount uname uniq wc which whoami yes
 1. 挂 `/proc`、`/sys`、`/dev/pts`、`/run`、`/tmp`；`/dev` 是空的话自己建 tmpfs
    并 mknod 出 null/zero/console 等节点（容器里常见）
 2. 从 `/etc/hostname` 设主机名
-3. 有 `/opt/silicrab/repo` 就跑一次 `scrab sync`
-4. 打印 `/etc/motd`，把控制台交给 `sx sh`
-5. shell 退出就重启 shell；一个控制台都没有就一直 sleep——**PID 1 永不退出**，
+3. 网卡没地址就跑 DHCP（见上），顺手修好悬空的 `/etc/resolv.conf`
+4. 有 `/opt/silicrab/repo` 就跑一次 `scrab sync`
+5. 打印 `/etc/motd`，把控制台交给 `sx sh`
+6. shell 退出就重启 shell；一个控制台都没有就一直 sleep——**PID 1 永不退出**，
    否则 Droidspaces 这类运行时会判定 "failed to boot"
 
 ## 目录
@@ -84,6 +99,7 @@ umount uname uniq wc which whoami yes
 | `shell_parse.go` | 递归下降语法分析，产出 AST |
 | `shell_exec.go` | 执行器：列表/管道/重定向/内建/函数/控制流 |
 | `init.go` | PID 1 |
+| `net.go` | DHCP 客户端 + 地址/路由/DNS 配置 |
 | `applets_core.go` | echo printf pwd true false yes basename dirname seq sleep sync env which id whoami uname hostname date clear tee |
 | `applets_fs.go` | ls cat cp mv rm mkdir rmdir ln chmod touch head tail wc |
 | `applets_text.go` | grep sort uniq tr cut |

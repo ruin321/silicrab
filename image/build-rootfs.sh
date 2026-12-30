@@ -98,6 +98,11 @@ HOME_URL="https://silicrab.org/"
 EOF
 cp "$stage/etc/os-release" "$stage/usr/lib/os-release"
 echo silicrab > "$stage/etc/hostname"
+# Container runtimes (Droidspaces included) hand the container a resolver by
+# bind-mounting their own file over /etc/resolv.conf. That mount needs an
+# existing target: without this file DNS silently does not work at all inside
+# the box, which looks like `lookup mirrors.aliyun.com: connection refused`.
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$stage/etc/resolv.conf"
 printf '127.0.0.1\tlocalhost silicrab\n' > "$stage/etc/hosts"
 cat > "$stage/etc/passwd" <<'EOF'
 root:x:0:0:root:/root:/bin/sh

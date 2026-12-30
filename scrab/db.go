@@ -498,8 +498,9 @@ func fetchHint(err error) error {
 	case strings.Contains(msg, "x509") || strings.Contains(msg, "certificate"):
 		return fmt.Errorf("%w\n  hint: no usable CA bundle -- put one at /etc/ssl/certs/ca-certificates.crt "+
 			"(Silicrab 0.1 rootfs images from now on ship it; older ones do not), or set SSL_CERT_FILE", err)
-	case strings.Contains(msg, "no such host") || strings.Contains(msg, "server misbehaving"):
-		return fmt.Errorf("%w\n  hint: DNS is not resolving -- check /etc/resolv.conf inside the container", err)
+	case strings.Contains(msg, "no such host") || strings.Contains(msg, "server misbehaving") ||
+		strings.Contains(msg, "lookup ") || strings.Contains(msg, ":53"):
+		return fmt.Errorf("%w\n  hint: DNS is not working -- /etc/resolv.conf inside the container is missing or points at a dead server", err)
 	}
 	return err
 }

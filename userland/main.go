@@ -18,6 +18,7 @@ func init() {
 	applets = map[string]func(args []string) int{
 	"sh":       cmdShell,
 	"init":     cmdInit,
+	"dhcp":     cmdDhcp,
 	"ls":       cmdLs,
 	"cat":      cmdCat,
 	"cp":       cmdCp,
