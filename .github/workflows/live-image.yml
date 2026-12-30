@@ -41,6 +41,7 @@ jobs:
           cd linux-6.6
           ../image/kernel-config.sh .
           make -j"$(nproc)" bzImage
+          mkdir -p ../image/out
           cp arch/x86/boot/bzImage ../image/out/bzImage
           cp .config ../image/out/kernel.config
 
