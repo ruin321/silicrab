@@ -1,0 +1,10 @@
+[options]
+arch = "x86_64"
+jobs = 2
+require_signature = false
+cachedir = "/var/cache/scrab"
+dbpath = "/var/lib/scrab"
+
+[[repo]]
+name = "official"
+url = "file:///opt/silicrab/repo"

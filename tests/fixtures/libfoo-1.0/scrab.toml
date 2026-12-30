@@ -1,0 +1,16 @@
+[package]
+name        = "libfoo"
+version     = "1.0"
+release     = 1
+epoch       = 0
+arch        = "x86_64"
+description = "Tiny example shared library (scrab test fixture)"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["test"]
+depends     = []
+makedepends = ["gcc"]
+provides    = ["libfoo.so.1"]
+conflicts   = []
+replaces    = []
+backup      = []

@@ -1,0 +1,31 @@
+name: scrab
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: scrab/go.sum
+      - name: build (static, no cgo)
+        working-directory: scrab
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o ../bin/scrab .
+          file ../bin/scrab
+      - name: unit tests
+        working-directory: scrab
+        run: go test ./...
+      - name: e2e -- core commands
+        run: ./tests/e2e.sh
+      - name: e2e -- foreign formats
+        run: ./tests/e2e-formats.sh
+      - name: e2e -- maintainer scripts really run
+        run: sudo -E ./tests/e2e-foreign.sh

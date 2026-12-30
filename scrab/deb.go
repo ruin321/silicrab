@@ -1,0 +1,913 @@
+package main
+
+// deb.go -- eat Debian/Ubuntu archives.
+//
+// Silicrab Linux has no server of its own yet, so `scrab` can be pointed at a
+// stock Debian/Ubuntu mirror and treat it as a repository:
+//
+//	scrab repo add ubuntu https://mirrors.aliyun.com/ubuntu \
+//	    --type deb --suite jammy --component main \
+//	    --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg
+//	scrab sync
+//	scrab search hello
+//	scrab install hello
+//
+// A .deb is not installed directly. It is first converted into a normal .scb
+// (payload + generated scrab.toml + manifest.tsv) and then goes through the one
+// install path every other package uses, so the local database, `scrab check`,
+// upgrades with stale-file removal and hook replay all keep working unchanged.
+//
+// What is deliberately NOT done: dpkg's maintainer scripts are not executed.
+// They assume a chroot and dpkg semantics; running them under an alternate
+// --root would corrupt the host. They are stored next to the package as
+// debian-{preinst,postinst,prerm,postrm}.sh for inspection.
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---- Debian version ordering ----
+
+// debOrder ranks a byte the way dpkg does: '~' sorts before everything
+// (including the end of the string), letters before non-letters.
+func debOrder(c byte) int {
+	switch {
+	case c == 0:
+		return 0
+	case c == '~':
+		return -1
+	case isAlpha(c):
+		return int(c)
+	default:
+		return int(c) + 256
+	}
+}
+
+func debVerrevcmp(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		firstDiff := 0
+		for (i < len(a) && !isDigit(a[i])) || (j < len(b) && !isDigit(b[j])) {
+			var ac, bc int
+			if i < len(a) {
+				ac = debOrder(a[i])
+			}
+			if j < len(b) {
+				bc = debOrder(b[j])
+			}
+			if ac != bc {
+				return ac - bc
+			}
+			i++
+			j++
+		}
+		for i < len(a) && a[i] == '0' {
+			i++
+		}
+		for j < len(b) && b[j] == '0' {
+			j++
+		}
+		for i < len(a) && isDigit(a[i]) && j < len(b) && isDigit(b[j]) {
+			if firstDiff == 0 {
+				firstDiff = int(a[i]) - int(b[j])
+			}
+			i++
+			j++
+		}
+		if i < len(a) && isDigit(a[i]) {
+			return 1
+		}
+		if j < len(b) && isDigit(b[j]) {
+			return -1
+		}
+		if firstDiff != 0 {
+			return firstDiff
+		}
+	}
+	return 0
+}
+
+func splitDebEpoch(s string) (int64, string) {
+	if i := strings.IndexByte(s, ':'); i > 0 {
+		if e, err := strconv.ParseInt(s[:i], 10, 64); err == nil {
+			return e, s[i+1:]
+		}
+	}
+	return 0, s
+}
+
+func splitDebRev(s string) (upstream, revision string) {
+	if i := strings.LastIndexByte(s, '-'); i > 0 {
+		return s[:i], s[i+1:]
+	}
+	return s, ""
+}
+
+// debVercmp orders two full Debian version strings, epoch included.
+func debVercmp(a, b string) int {
+	ea, sa := splitDebEpoch(a)
+	eb, sb := splitDebEpoch(b)
+	if ea != eb {
+		if ea < eb {
+			return -1
+		}
+		return 1
+	}
+	ua, ra := splitDebRev(sa)
+	ub, rb := splitDebRev(sb)
+	if c := debVerrevcmp(ua, ub); c != 0 {
+		return sign(c)
+	}
+	return sign(debVerrevcmp(ra, rb))
+}
+
+func sign(n int) int {
+	switch {
+	case n < 0:
+		return -1
+	case n > 0:
+		return 1
+	}
+	return 0
+}
+
+// ---- ar archive (a .deb is `ar` with three members) ----
+
+type arMember struct {
+	Name string
+	Off  int64
+	Size int64
+}
+
+func readArMembers(path string) ([]arMember, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	magic := make([]byte, 8)
+	if _, err := io.ReadFull(f, magic); err != nil {
+		return nil, fmt.Errorf("%s: not a .deb (short file)", filepath.Base(path))
+	}
+	if string(magic) != "!<arch>\n" {
+		return nil, fmt.Errorf("%s: not an ar archive", filepath.Base(path))
+	}
+	var out []arMember
+	off := int64(8)
+	for {
+		hdr := make([]byte, 60)
+		if _, err := io.ReadFull(f, hdr); err != nil {
+			break // end of archive
+		}
+		if string(hdr[58:60]) != "`\n" {
+			return nil, fmt.Errorf("%s: corrupt ar header at offset %d", filepath.Base(path), off)
+		}
+		name := strings.TrimRight(string(hdr[0:16]), " ")
+		name = strings.TrimSuffix(name, "/")
+		size, err := strconv.ParseInt(strings.TrimSpace(string(hdr[48:58])), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s: bad ar size field", filepath.Base(path))
+		}
+		dataOff := off + 60
+		out = append(out, arMember{Name: name, Off: dataOff, Size: size})
+		off = dataOff + size
+		if size%2 == 1 {
+			off++ // members are padded to an even offset
+		}
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s: empty ar archive", filepath.Base(path))
+	}
+	return out, nil
+}
+
+// memberReader returns the decompressed stream of one ar member.
+func memberReader(path string, m arMember) (io.ReadCloser, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(m.Off, io.SeekStart); err != nil {
+		f.Close()
+		return nil, err
+	}
+	raw := io.LimitReader(f, m.Size)
+	rc, err := decompressStream(m.Name, raw)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &closeBoth{rc: rc, f: f}, nil
+}
+
+type closeBoth struct {
+	rc io.ReadCloser
+	f  *os.File
+}
+
+func (c *closeBoth) Read(p []byte) (int, error) { return c.rc.Read(p) }
+func (c *closeBoth) Close() error {
+	c.rc.Close()
+	return c.f.Close()
+}
+
+// pipeCmd runs an external decompressor, streaming r through it.
+func pipeCmd(r io.Reader, name string, args ...string) (io.ReadCloser, error) {
+	cmd := exec.Command(name, args...)
+	pr, pw := io.Pipe()
+	cmd.Stdin = r
+	cmd.Stdout = pw
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	go func() {
+		err := cmd.Wait()
+		if err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = err.Error()
+			}
+			pw.CloseWithError(fmt.Errorf("%s: %s", name, msg))
+			return
+		}
+		pw.Close()
+	}()
+	return pr, nil
+}
+
+func decompressStream(name string, r io.Reader) (io.ReadCloser, error) {
+	switch {
+	case strings.HasSuffix(name, ".gz"):
+		return gzip.NewReader(r)
+	case strings.HasSuffix(name, ".xz"):
+		return pipeCmd(r, "xz", "-dc")
+	case strings.HasSuffix(name, ".zst"):
+		return pipeCmd(r, "zstd", "-dc")
+	case strings.HasSuffix(name, ".bz2"):
+		return pipeCmd(r, "bzip2", "-dc")
+	case strings.HasSuffix(name, ".tar"):
+		return io.NopCloser(r), nil
+	}
+	return nil, fmt.Errorf("%s: unsupported compression (need .xz, .gz, .zst or .bz2)", name)
+}
+
+// ---- control file ----
+
+func parseControlFile(r io.Reader) (map[string]string, error) {
+	fields := map[string]string{}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	last := ""
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if last != "" {
+				fields[last] += "\n" + strings.TrimSpace(line)
+			}
+			continue
+		}
+		i := strings.IndexByte(line, ':')
+		if i < 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:i]))
+		val := strings.TrimSpace(line[i+1:])
+		fields[key] = val
+		last = key
+	}
+	return fields, sc.Err()
+}
+
+// ---- unpacking data.tar into a staging root ----
+
+func extractDataTar(r io.Reader, pkgdir string) error {
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		name = strings.TrimPrefix(name, "/")
+		if name == "" || name == "." {
+			continue
+		}
+		clean := filepath.Clean(name)
+		if clean == ".." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("data.tar: refusing path traversal %q", h.Name)
+		}
+		dst := filepath.Join(pkgdir, clean)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dst, 0755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(h.Mode)&07777)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, tr); err != nil {
+				out.Close()
+				return err
+			}
+			out.Close()
+			os.Chmod(dst, os.FileMode(h.Mode)&07777)
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return err
+			}
+			os.Remove(dst)
+			if err := os.Symlink(h.Linkname, dst); err != nil {
+				return err
+			}
+		case tar.TypeLink:
+			// hard link: materialise as a copy, dpkg mostly uses symlinks anyway
+			src := filepath.Join(pkgdir, strings.TrimPrefix(strings.TrimPrefix(h.Linkname, "./"), "/"))
+			data, err := os.ReadFile(src)
+			if err != nil {
+				warn("%s: hard link target %s missing, skipping", h.Name, h.Linkname)
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, data, os.FileMode(h.Mode)&07777); err != nil {
+				return err
+			}
+		default:
+			// char/block devices, fifos: not meaningful inside an install root
+		}
+	}
+}
+
+// ---- .deb -> .scb ----
+
+// archMatches decides whether a package's architecture can run here. Debian
+// spells x86_64 "amd64", so both spellings are accepted for the host arch.
+func archMatches(pkgArch, sysArch string) bool {
+	switch pkgArch {
+	case "", "any", "all":
+		return true
+	}
+	return pkgArch == sysArch || pkgArch == debArchOf(sysArch)
+}
+
+func debArchOf(arch string) string {
+	switch arch {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	case "armv7h", "armhf", "armv7l":
+		return "armhf"
+	case "i686", "i386", "i586":
+		return "i386"
+	}
+	return arch
+}
+
+// debToSCB converts one .deb into a .scb in the package cache and returns its path.
+func debToSCB(cfg *Config, pkg *Package, debPath string) (string, error) {
+	members, err := readArMembers(debPath)
+	if err != nil {
+		return "", err
+	}
+	var ctrl, data *arMember
+	for i := range members {
+		switch {
+		case strings.HasPrefix(members[i].Name, "control.tar"):
+			ctrl = &members[i]
+		case strings.HasPrefix(members[i].Name, "data.tar"):
+			data = &members[i]
+		}
+	}
+	if ctrl == nil || data == nil {
+		return "", fmt.Errorf("%s: missing control.tar or data.tar member", filepath.Base(debPath))
+	}
+
+	work := filepath.Join(cfg.BuildDir(), "deb-"+pkg.Name)
+	os.RemoveAll(work)
+	if err := os.MkdirAll(work, 0755); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+
+	// 1. control archive: fields, conffiles, maintainer scripts
+	fields := map[string]string{}
+	conffiles := []string{}
+	set := newScriptSet()
+	cr, err := memberReader(debPath, *ctrl)
+	if err != nil {
+		return "", err
+	}
+	tr := tar.NewReader(cr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			cr.Close()
+			return "", err
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		switch {
+		case name == "control":
+			f, perr := parseControlFile(tr)
+			if perr != nil {
+				cr.Close()
+				return "", perr
+			}
+			fields = f
+		case name == "conffiles":
+			sc := bufio.NewScanner(tr)
+			for sc.Scan() {
+				if line := strings.TrimSpace(sc.Text()); line != "" {
+					conffiles = append(conffiles, line)
+				}
+			}
+		case name == "preinst", name == "postinst", name == "prerm", name == "postrm":
+			body, _ := io.ReadAll(tr)
+			set.add("debian-"+name+".sh", foreignStages["debian-"+name+".sh"], string(body))
+		}
+	}
+	cr.Close()
+
+	// 2. payload
+	pkgdir := filepath.Join(work, "pkg")
+	if err := os.MkdirAll(pkgdir, 0755); err != nil {
+		return "", err
+	}
+	dr, err := memberReader(debPath, *data)
+	if err != nil {
+		return "", err
+	}
+	err = extractDataTar(dr, pkgdir)
+	dr.Close()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", filepath.Base(debPath), err)
+	}
+
+	// 3. metadata, reusing whatever the Packages index said and filling gaps
+	//    from the package's own control file
+	meta := *pkg
+	meta.Format = "deb"
+	// the control file is authoritative for the version; the file name is a guess.
+	// A Debian version keeps its revision inside the version string (2.10-2ubuntu4),
+	// which is also how the Packages index stores it -- do not split it.
+	if v := strings.TrimSpace(fields["version"]); v != "" {
+		epoch, ver := splitDebEpoch(v)
+		meta.Version, meta.Epoch, meta.Release = ver, epoch, 0
+	}
+	for k, v := range map[string]*string{
+		"description": &meta.Description,
+		"homepage":    &meta.URL,
+	} {
+		if *v == "" && fields[k] != "" {
+			*v = fields[k]
+		}
+	}
+	if s := fields["section"]; s != "" && len(meta.Groups) == 0 {
+		meta.Groups = []string{s}
+	}
+	if d := fields["depends"]; d != "" && len(meta.Depends) == 0 {
+		meta.Depends = convertDebDepends(d)
+	}
+	if c := fields["conflicts"]; c != "" && len(meta.Conflicts) == 0 {
+		meta.Conflicts = convertDebDepends(c)
+	}
+	meta.Backup = conffiles
+
+	// maintainer scripts: translate the common patterns, keep the originals
+	// stored-but-not-run, and say so in the metadata
+	hooks, alts, report := translateScriptlets(meta.Name, set)
+	scripts := map[string]string{}
+	for n, b := range set.originals {
+		scripts[n] = b
+	}
+	for k, v := range hooks {
+		scripts[k+".sh"] = v
+	}
+	meta.ScriptPolicy = provenance(hooks, len(set.originals))
+	meta.Adapter = "deb"
+	if meta.Origin == "" {
+		meta.Origin = "local:" + debPath
+	}
+	for _, a := range alts {
+		if a.Prio >= 0 {
+			meta.Alternatives = append(meta.Alternatives,
+				fmt.Sprintf("%d\t%s\t%s\t%s", a.Prio, a.Link, a.Path, a.Name))
+		}
+	}
+	if pre := fields["pre-depends"]; pre != "" {
+		meta.PreDepends = convertDebDepends(pre)
+		for _, d := range meta.PreDepends {
+			if !containsStr(meta.Depends, d) {
+				meta.Depends = append([]string{d}, meta.Depends...)
+			}
+		}
+	}
+	meta.RawDepends = append(meta.RawDepends, rawDebDeps(fields)...)
+	if len(report) > 0 {
+		meta.Notes = strings.Join(report, "; ")
+	}
+
+	out := filepath.Join(cfg.PkgCacheDir(), scbFileName(&meta))
+	if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
+		return "", err
+	}
+	if _, _, _, err := PackSCB(pkgdir, out, &meta, scripts); err != nil {
+		return "", fmt.Errorf("%s: repacking failed: %w", meta.Name, err)
+	}
+	if len(set.originals) > 0 {
+		warn("%s: %d maintainer script(s) kept but not run (scripts=%s); --run-foreign-scripts runs them against shims",
+			meta.Name, len(set.originals), meta.ScriptPolicy)
+	}
+	return out, nil
+}
+
+// rawDebDeps keeps the origin's own dependency strings, for auditing a package
+// after the fact without having to re-fetch the archive.
+func rawDebDeps(fields map[string]string) []string {
+	var out []string
+	for _, k := range []string{"pre-depends", "depends", "recommends", "suggests"} {
+		if v := strings.TrimSpace(fields[k]); v != "" {
+			out = append(out, k+": "+v)
+		}
+	}
+	return out
+}
+
+// convertDebDepends turns Debian dependency syntax into scrab's:
+//
+//	"libc6 (>= 2.34), foo:any | bar (<< 2), ${misc:Depends}"
+//	-> ["libc6>=2.34", "foo", …]
+//
+// Alternatives keep their first choice because the solver has no OR support yet.
+func convertDebDepends(s string) []string {
+	var out []string
+	for _, group := range strings.Split(s, ",") {
+		group = strings.TrimSpace(group)
+		if group == "" || strings.HasPrefix(group, "${") {
+			continue
+		}
+		alt := strings.Split(group, "|")[0]
+		alt = strings.TrimSpace(alt)
+		if i := strings.IndexByte(alt, '('); i > 0 {
+			ver := strings.TrimSuffix(strings.TrimSpace(alt[i:]), ")")
+			ver = strings.TrimPrefix(ver, "(")
+			name := strings.TrimSpace(alt[:i])
+			name = strings.SplitN(name, ":", 2)[0]
+			op, num := "", ""
+			for _, o := range []string{"<<", "<=", ">=", ">>", "=", "<", ">"} {
+				if strings.HasPrefix(ver, o) {
+					op = o
+					num = strings.TrimSpace(ver[len(o):])
+					break
+				}
+			}
+			switch op {
+			case "<<":
+				op = "<"
+			case ">>":
+				op = ">"
+			}
+			out = append(out, strings.TrimSpace(name+op+num))
+			continue
+		}
+		name := strings.SplitN(alt, ":", 2)[0]
+		// foo:amd64 / foo:any -- multiarch qualifier. Silicrab does not run two
+		// architectures side by side yet, so the qualifier is dropped and the
+		// dependency resolved against whatever build the source has.
+		out = append(out, name)
+	}
+	return out
+}
+
+// ---- repository side: reading a Debian/Ubuntu archive ----
+
+// parseDebPackages reads a Packages file into index entries.
+func parseDebPackages(data []byte) []*Package {
+	var out []*Package
+	var cur map[string]string
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		name := cur["package"]
+		if name == "" {
+			cur = nil
+			return
+		}
+		epoch, ver := splitDebEpoch(cur["version"])
+		p := &Package{
+			Name:        name,
+			Version:     ver,
+			Epoch:       epoch,
+			Release:     0, // a debian version already carries its revision
+			Arch:        cur["architecture"],
+			Description: firstLine(cur["description"]),
+			URL:         cur["homepage"],
+			Filename:    cur["filename"],
+			SHA256:      cur["sha256"],
+			Format:      "deb",
+		}
+		if s := cur["section"]; s != "" {
+			p.Groups = []string{s}
+		}
+		if s := cur["installed-size"]; s != "" {
+			if kib, err := strconv.ParseInt(s, 10, 64); err == nil {
+				p.Size = kib * 1024
+			}
+		}
+		if s := cur["size"]; s != "" {
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+				p.PackedSize = n
+			}
+		}
+		deps := cur["depends"]
+		if pre := cur["pre-depends"]; pre != "" {
+			if deps != "" {
+				deps = pre + ", " + deps
+			} else {
+				deps = pre
+			}
+		}
+		p.Depends = convertDebDepends(deps)
+		p.PreDepends = convertDebDepends(cur["pre-depends"])
+		p.RawDepends = rawDebDeps(cur)
+		p.Adapter = "deb"
+		p.Provides = convertDebDepends(cur["provides"])
+		conf := cur["conflicts"]
+		if br := cur["breaks"]; br != "" {
+			if conf != "" {
+				conf += ", " + br
+			} else {
+				conf = br
+			}
+		}
+		p.Conflicts = convertDebDepends(conf)
+		p.Replaces = convertDebDepends(cur["replaces"])
+		out = append(out, p)
+		cur = nil
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			continue // continuation of a multi-line field
+		}
+		i := strings.IndexByte(line, ':')
+		if i < 0 {
+			continue
+		}
+		if cur == nil {
+			cur = map[string]string{}
+		}
+		cur[strings.ToLower(strings.TrimSpace(line[:i]))] = strings.TrimSpace(line[i+1:])
+	}
+	flush()
+	return out
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+type releaseEntry struct {
+	SHA256 string
+	Size   int64
+}
+
+// parseReleaseHashes pulls the SHA256 section out of a Release/InRelease file.
+func parseReleaseHashes(data []byte) map[string]releaseEntry {
+	out := map[string]releaseEntry{}
+	inSHA := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasSuffix(line, ":") && !strings.HasPrefix(line, " ") {
+			inSHA = strings.TrimSpace(line) == "SHA256:"
+			continue
+		}
+		if !inSHA {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		size, _ := strconv.ParseInt(f[1], 10, 64)
+		out[f[2]] = releaseEntry{SHA256: f[0], Size: size}
+	}
+	return out
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifyWithGPGV checks a ClearSigned file against a keyring.
+func verifyWithGPGV(keyring, signed, detached string) error {
+	if keyring == "" {
+		return fmt.Errorf("no keyring configured for this repository")
+	}
+	if _, err := os.Stat(keyring); err != nil {
+		return fmt.Errorf("keyring %s: %w", keyring, err)
+	}
+	args := []string{"--keyring", keyring}
+	if detached != "" {
+		args = append(args, detached, signed)
+	} else {
+		args = append(args, signed)
+	}
+	cmd := exec.Command("gpgv", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		lines := strings.Split(msg, "\n")
+		if len(lines) > 3 {
+			lines = lines[:3]
+		}
+		return fmt.Errorf("signature check failed: %s", strings.Join(lines, "; "))
+	}
+	return nil
+}
+
+// syncDebRepo fetches dists/<suite>/InRelease and the Packages file it vouches
+// for, verifying the checksum chain before trusting a single line of it.
+func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
+	arch := debArchOf(cfg.Arch)
+	suite := r.Suite
+	if suite == "" {
+		suite = "stable"
+	}
+	comp := r.Component
+	if comp == "" {
+		comp = "main"
+	}
+	base := strings.TrimRight(r.URL, "/")
+	dir := filepath.Join(cfg.SyncDir(), r.Name)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+
+	// 1. signed Release data
+	inrel := filepath.Join(dir, "InRelease")
+	releasePath := inrel
+	haveSigned := false
+	if err := fetchTo(base+"/dists/"+suite+"/InRelease", inrel); err == nil {
+		haveSigned = true
+	} else {
+		// older archives only ship Release + Release.gpg
+		rel := filepath.Join(dir, "Release")
+		sig := filepath.Join(dir, "Release.gpg")
+		if err2 := fetchTo(base+"/dists/"+suite+"/Release", rel); err2 != nil {
+			return nil, fmt.Errorf("%s: cannot fetch dists/%s/InRelease: %v", r.Name, suite, err)
+		}
+		if err2 := fetchTo(base+"/dists/"+suite+"/Release.gpg", sig); err2 != nil {
+			return nil, fmt.Errorf("%s: cannot fetch dists/%s/Release.gpg: %v", r.Name, suite, err2)
+		}
+		if err2 := verifyWithGPGV(r.Keyring, rel, sig); err2 == nil {
+			haveSigned = true
+		} else if cfg.RequireSignature {
+			return nil, fmt.Errorf("%s: %w", r.Name, err2)
+		} else {
+			warn("%s: %v (require_signature = false, trusting the checksum chain only)", r.Name, err2)
+		}
+		releasePath = rel
+	}
+	if haveSigned && r.Keyring != "" {
+		if err := verifyWithGPGV(r.Keyring, releasePath, ""); err != nil {
+			if cfg.RequireSignature {
+				return nil, fmt.Errorf("%s: %w", r.Name, err)
+			}
+			warn("%s: %v", r.Name, err)
+		} else {
+			info("%s: Release signature OK (%s)", r.Name, filepath.Base(r.Keyring))
+		}
+	} else if haveSigned && cfg.RequireSignature && r.Keyring == "" {
+		return nil, fmt.Errorf("%s: this is a deb repository, set keyring = \"...\" in [[repo]] (or require_signature = false) -- refusing to trust unsigned metadata", r.Name)
+	}
+
+	relData, err := os.ReadFile(releasePath)
+	if err != nil {
+		return nil, err
+	}
+	hashes := parseReleaseHashes(relData)
+	if len(hashes) == 0 {
+		return nil, fmt.Errorf("%s: %s has no SHA256 section", r.Name, filepath.Base(releasePath))
+	}
+
+	// 2. Packages, in order of preference
+	var pkgsPath string
+	var lastErr error
+	for _, ext := range []string{"xz", "gz", ""} {
+		rel := comp + "/binary-" + arch + "/Packages"
+		if ext != "" {
+			rel += "." + ext
+		}
+		want, ok := hashes[rel]
+		if !ok {
+			continue
+		}
+		dst := filepath.Join(dir, "Packages."+strings.ReplaceAll(rel, "/", "_"))
+		if ext != "" {
+			dst = filepath.Join(dir, "Packages."+ext)
+		} else {
+			dst = filepath.Join(dir, "Packages")
+		}
+		if err := fetchTo(base+"/dists/"+suite+"/"+rel, dst); err != nil {
+			lastErr = err
+			continue
+		}
+		got, err := sha256File(dst)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if got != want.SHA256 {
+			os.Remove(dst)
+			return nil, fmt.Errorf("%s: %s checksum mismatch: Release says %s, file is %s",
+				r.Name, rel, want.SHA256, got)
+		}
+		pkgsPath = dst
+		break
+	}
+	if pkgsPath == "" {
+		if lastErr != nil {
+			return nil, fmt.Errorf("%s: no usable Packages file for %s/%s/%s: %v", r.Name, suite, comp, arch, lastErr)
+		}
+		return nil, fmt.Errorf("%s: %s/binary-%s/Packages not listed in %s", r.Name, comp, arch, filepath.Base(releasePath))
+	}
+
+	// 3. parse
+	f, err := os.Open(pkgsPath)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := decompressStream(pkgsPath, f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	raw, err := io.ReadAll(rc)
+	rc.Close()
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	pkgs := parseDebPackages(raw)
+	ix := &Index{
+		Repo:       r.Name,
+		Generation: time.Now().Unix(),
+		Created:    nowRFC3339(),
+		Arch:       arch,
+		Packages:   pkgs,
+	}
+	info("%s: %d package(s) from %s/%s/%s (verified against Release)", r.Name, len(pkgs), suite, comp, arch)
+	return ix, nil
+}

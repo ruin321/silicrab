@@ -1,0 +1,108 @@
+name: live-image
+
+# Builds the bootable Silicrab live image:
+#   kernel (linux-6.6, tinyconfig + the switches in image/kernel-config.sh)
+#   initramfs (busybox + static scrab + local repo)
+# and ships them as a .tar.xz. Pushing a v* tag also publishes a release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  image:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: scrab/go.sum
+
+      - name: host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            busybox-static cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev
+
+      - name: build scrab (static)
+        working-directory: scrab
+        run: CGO_ENABLED=0 go build -trimpath -o ../bin/scrab .
+
+      - name: fetch kernel
+        run: |
+          curl -sSL -o linux-6.6.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz
+          tar xf linux-6.6.tar.xz
+          echo "kernel tree: $(du -sh linux-6.6 | cut -f1)"
+
+      - name: configure and build kernel
+        run: |
+          cd linux-6.6
+          ../image/kernel-config.sh .
+          make -j"$(nproc)" bzImage
+          cp arch/x86/boot/bzImage ../image/out/bzImage
+          cp .config ../image/out/kernel.config
+
+      - name: build initramfs
+        run: ./image/build-image.sh image/out
+
+      - name: boot smoke test (QEMU, serial)
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          ( sleep 4
+            echo 'scrab --version'
+            sleep 1
+            echo 'scrab install -y suite'
+            sleep 4
+            echo 'helloapp'
+            sleep 1
+            echo 'poweroff -f'
+            sleep 3 ) | timeout 120 qemu-system-x86_64 \
+              -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
+              -append "console=ttyS0 quiet" -m 256M -smp 1 -nographic -no-reboot \
+              | tee boot.log
+          grep -q "Silicrab Linux" boot.log
+          grep -q "Hello from Silicrab Linux" boot.log
+          grep -q "transaction finished: 2 package(s)" boot.log
+
+      - name: pack
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          [ -z "$ver" ] && ver=0.1
+          tar -C image -cJf "silicrab-live-${ver}.tar.xz" \
+            out run-qemu.sh build-image.sh kernel-config.sh init scrab.toml recipes README.md
+          tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
+              --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
+              -cJf "silicrab-${ver}-src.tar.xz" .
+          ls -lh *.tar.xz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silicrab-live
+          path: |
+            silicrab-live-*.tar.xz
+            silicrab-*-src.tar.xz
+            image/out/bzImage
+            image/out/silicrab-initramfs.cpio.gz
+            boot.log
+
+      - name: publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            silicrab-live-*.tar.xz
+            silicrab-*-src.tar.xz
+            image/out/bzImage
+            image/out/silicrab-initramfs.cpio.gz
+          body: |
+            Silicrab Linux live image (SiC).
+
+            Boot it with:
+            ```
+            qemu-system-x86_64 -kernel bzImage -initrd silicrab-initramfs.cpio.gz \
+              -append "console=ttyS0 quiet" -m 256M -nographic
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

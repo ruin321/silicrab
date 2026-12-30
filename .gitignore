@@ -1,0 +1,8 @@
+/bin/
+/image/out/
+*.tar.gz
+*.tar.xz
+*.scb
+/lfs/sources/
+/lfs/work/
+/.lfs-build/

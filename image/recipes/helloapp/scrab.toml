@@ -1,0 +1,9 @@
+[package]
+name        = "helloapp"
+version     = "1.0"
+release     = 1
+arch        = "x86_64"
+description = "Static demo program that runs inside the Silicrab live image"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["demo"]

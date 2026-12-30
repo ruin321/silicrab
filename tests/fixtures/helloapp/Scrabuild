@@ -1,0 +1,6 @@
+#!/bin/bash
+# Scrabuild -- helloapp
+
+gcc -O2 -o "$startdir/helloapp" "$startdir/main.c" -ldl
+
+install -Dm755 "$startdir/helloapp" "$pkgdir/usr/bin/helloapp"

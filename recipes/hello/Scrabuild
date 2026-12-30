@@ -1,0 +1,29 @@
+#!/bin/bash
+# Scrabuild -- GNU Hello
+#
+# Scrab provides these variables before this script runs:
+#   startdir   directory containing this Scrabuild and scrab.toml
+#   srcdir     where [[source]] archives were unpacked
+#   pkgdir     the staging root; everything under it becomes the package payload
+#   scrab_name, scrab_version, scrab_release, scrab_arch, scrab_jobs
+#
+# Two styles are supported, and this recipe shows the function style:
+#   prepare()  unpack/patch   build()  compile   package()  install to $pkgdir
+# A recipe with no such functions is simply executed top to bottom.
+
+prepare() {
+	cd "$srcdir/hello-2.12.2"
+	./configure --prefix=/usr --disable-dependency-tracking
+}
+
+build() {
+	cd "$srcdir/hello-2.12.2"
+	make -j"$scrab_jobs"
+}
+
+package() {
+	cd "$srcdir/hello-2.12.2"
+	make DESTDIR="$pkgdir" install
+	install -Dm644 README "$pkgdir/usr/share/doc/hello/README"
+	install -Dm644 COPYING "$pkgdir/usr/share/licenses/hello/COPYING"
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+# Scrabuild -- ship the prebuilt scrab binary.
+#
+# No sources: scrab is a static Go binary built on the host with
+#   cd scrab && go build -o ../bin/scrab .
+# Provide the binary either at $startdir/scrab or through $SCRAB_BIN.
+
+package() {
+	local bin="${SCRAB_BIN:-$startdir/scrab}"
+	if [ ! -x "$bin" ]; then
+		echo "error: no scrab binary at $bin (copy bin/scrab there or set SCRAB_BIN)" >&2
+		exit 1
+	fi
+
+	install -Dm755 "$bin" "$pkgdir/usr/bin/scrab"
+
+	install -d "$pkgdir/etc/scrab"
+	cat > "$pkgdir/etc/scrab/scrab.toml" <<'EOF'
+# /etc/scrab/scrab.toml -- Scrab Package Manager configuration
+[options]
+arch = "x86_64"
+require_signature = true
+protect_core = true
+jobs = 1
+
+# Nothing is configured by default. Add what you actually use, for example:
+#   scrab repo add official https://repo.silicrab.org/official
+#   scrab repo add ubuntu https://mirrors.aliyun.com/ubuntu --type deb \
+#       --suite jammy --component main \
+#       --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+
+	mkdir -p "$pkgdir/usr/share/doc/scrab"
+	cat > "$pkgdir/usr/share/doc/scrab/VERSION" <<EOF
+scrab ${scrab_version}-${scrab_release} (${scrab_arch})
+built with Go, single static binary, zero runtime dependencies
+EOF
+	install -Dm644 "$pkgdir/usr/share/doc/scrab/VERSION" /dev/null 2>/dev/null || true
+}

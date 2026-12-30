@@ -1,0 +1,13 @@
+#!/bin/bash
+# Scrabuild -- libfoo 1.1
+
+gcc -O2 -fPIC -shared -Wl,-soname,libfoo.so.1 -o "$startdir/libfoo.so.1.1" "$startdir/libfoo.c"
+
+install -Dm755 "$startdir/libfoo.so.1.1" "$pkgdir/usr/lib/libfoo.so.1.1"
+ln -sfn libfoo.so.1.1 "$pkgdir/usr/lib/libfoo.so.1"
+ln -sfn libfoo.so.1 "$pkgdir/usr/lib/libfoo.so"
+
+printf 'int foo(void);\nint foo2(void);\n' > "$startdir/foo.h"
+install -Dm644 "$startdir/foo.h" "$pkgdir/usr/include/foo.h"
+printf 'int foo2(void);\n' > "$startdir/foo2.h"
+install -Dm644 "$startdir/foo2.h" "$pkgdir/usr/include/foo2.h"

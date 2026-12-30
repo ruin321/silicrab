@@ -1,0 +1,16 @@
+[package]
+name        = "helloapp"
+version     = "1.0"
+release     = 1
+epoch       = 0
+arch        = "x86_64"
+description = "Example program that needs libfoo at runtime (scrab test fixture)"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["test"]
+depends     = ["libfoo>=1.0"]
+makedepends = ["gcc"]
+provides    = []
+conflicts   = []
+replaces    = []
+backup      = []

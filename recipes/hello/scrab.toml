@@ -1,0 +1,33 @@
+# GNU Hello -- reference recipe for Scrabuild.
+#
+# Build it:
+#   scrab build recipes/hello
+# Install it:
+#   scrab build recipes/hello --install
+
+[package]
+name        = "hello"
+version     = "2.12.2"
+release     = 1
+epoch       = 0
+arch        = "x86_64"
+description = "GNU Hello, the classic 'hello world' program of the GNU project"
+url         = "https://www.gnu.org/software/hello/"
+license     = ["GPL-3.0-or-later"]
+groups      = ["base"]
+depends     = []
+makedepends = ["gcc", "make"]
+provides    = []
+conflicts   = []
+replaces    = []
+backup      = []
+
+[[source]]
+# ftp.gnu.org rate-limits hard; every mirror below serves the identical tarball,
+# so scrab walks the list until one answers and then checks the same sha256.
+url      = "https://ftp.gnu.org/gnu/hello/hello-2.12.2.tar.gz"
+fallback = ["https://mirrors.aliyun.com/gnu/hello/hello-2.12.2.tar.gz",
+            "https://mirrors.tuna.tsinghua.edu.cn/gnu/hello/hello-2.12.2.tar.gz",
+            "https://mirrors.ustc.edu.cn/gnu/hello/hello-2.12.2.tar.gz"]
+sha256   = "5a9a996dc292cc24dcf411cee87e92f6aae5b8d13bd9c6819b4c7a9dce0818ab"
+extract  = true

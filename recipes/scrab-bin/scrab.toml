@@ -1,0 +1,22 @@
+# The package manager itself, shipped as a package.
+#
+# scrab is a single static Go binary, so this recipe only stages the prebuilt
+# binary plus the default configuration. Build it after `go build`:
+#   cp bin/scrab recipes/scrab-bin/scrab && scrab build recipes/scrab-bin
+
+[package]
+name        = "scrab"
+version     = "0.14.1"
+release     = 1
+epoch       = 0
+arch        = "x86_64"
+description = "Scrab Package Manager for Silicrab Linux (static binary)"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["base"]
+depends     = []
+makedepends = ["go"]
+provides    = ["pkg-manager"]
+conflicts   = []
+replaces    = []
+backup      = ["/etc/scrab/scrab.toml"]

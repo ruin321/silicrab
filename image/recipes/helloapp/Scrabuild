@@ -1,0 +1,3 @@
+#!/bin/bash
+gcc -O2 -static -o "$startdir/helloapp" "$startdir/main.c"
+install -Dm755 "$startdir/helloapp" "$pkgdir/usr/bin/helloapp"

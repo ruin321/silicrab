@@ -1,0 +1,11 @@
+[package]
+name        = "suite"
+version     = "1.0"
+release     = 1
+arch        = "x86_64"
+description = "Meta package: pulls helloapp, demonstrates dependency solving"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["demo"]
+depends     = ["helloapp"]
+meta        = true
