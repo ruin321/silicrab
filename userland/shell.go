@@ -108,7 +108,7 @@ func (sh *shell) repl() {
 
 func (sh *shell) prompt() string {
 	if p := os.Getenv("PS1"); p != "" {
-		return p
+		return expandPrompt(p)
 	}
 	wd, _ := os.Getwd()
 	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(wd, home) {
@@ -972,4 +972,48 @@ func validName(s string) bool {
 		}
 	}
 	return true
+}
+
+// expandPrompt handles the escapes people put in PS1: \w \W \u \h \$ \n
+func expandPrompt(p string) string {
+	wd, _ := os.Getwd()
+	home := os.Getenv("HOME")
+	shortWd := wd
+	if home != "" && strings.HasPrefix(wd, home) {
+		shortWd = "~" + strings.TrimPrefix(wd, home)
+	}
+	host, _ := os.Hostname()
+	user := os.Getenv("USER")
+	if user == "" {
+		user = uidName(os.Getuid())
+	}
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if p[i] != '\\' || i+1 >= len(p) {
+			b.WriteByte(p[i])
+			continue
+		}
+		i++
+		switch p[i] {
+		case 'w':
+			b.WriteString(shortWd)
+		case 'W':
+			b.WriteString(filepath.Base(wd))
+		case 'u':
+			b.WriteString(user)
+		case 'h':
+			b.WriteString(strings.SplitN(host, ".", 2)[0])
+		case '$':
+			if os.Getuid() == 0 {
+				b.WriteByte('#')
+			} else {
+				b.WriteByte('$')
+			}
+		case 'n':
+			b.WriteByte('\n')
+		default:
+			b.WriteByte(p[i])
+		}
+	}
+	return b.String()
 }

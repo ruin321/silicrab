@@ -79,14 +79,15 @@ jobs:
             sleep 4
             echo 'helloapp'
             sleep 1
-            echo 'poweroff -f'
-            sleep 3 ) | timeout 120 qemu-system-x86_64 \
+            echo 'scrab check'
+            sleep 1 ) | timeout 120 qemu-system-x86_64 \
               -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
               -append "console=ttyS0 quiet" -m 256M -smp 1 -nographic -no-reboot \
-              | tee boot.log
+              | tee boot.log || true
           grep -q "Silicrab Linux" boot.log
           grep -q "Hello from Silicrab Linux" boot.log
           grep -q "transaction finished: 2 package(s)" boot.log
+          grep -q "all installed files match the database" boot.log
 
       - name: pack
         run: |

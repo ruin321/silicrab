@@ -31,12 +31,11 @@ func cmdInit(args []string) int {
 	os.Setenv("PS1", "\\w # ")
 
 	if _, err := os.Stat("/opt/silicrab/repo"); err == nil {
-		if exe, err := os.Executable(); err == nil {
-			c := exec.Command(exe, "sync")
-			c.Stdout, c.Stderr = os.Stdout, os.Stderr
-			if err := c.Run(); err != nil {
-				say("silicrab init: scrab sync failed: " + err.Error())
-			}
+		// scrab is its own binary; calling `sx sync` would only fsync disks
+		c := exec.Command("/bin/scrab", "sync")
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if err := c.Run(); err != nil {
+			say("silicrab init: scrab sync failed: " + err.Error())
 		}
 	}
 
