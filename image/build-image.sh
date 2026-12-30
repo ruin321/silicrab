@@ -1,9 +1,10 @@
 #!/bin/bash
-# Build the Silicrab live image: a gzipped initramfs holding busybox, scrab and
-# a small signed-off local repository. Boot it with run-qemu.sh.
+# Build the Silicrab live image: a gzipped initramfs holding our own userland
+# (`sx`, the shell/coreutils/init binary), scrab and a small local repository.
+# Boot it with run-qemu.sh.
 #
 # Requirements on the build host:
-#   busybox-static (a static /bin/busybox), cpio, gzip, gcc/make only if you
+#   a built userland (../userland/build.sh), cpio, gzip, gcc/make only if you
 #   also want to rebuild the demo packages.
 #
 # Usage: ./build-image.sh <outdir>
@@ -18,10 +19,23 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/root"
 mkdir -p "$stage"/{bin,sbin,etc/scrab,proc,sys,dev,tmp,root,usr/bin,usr/sbin,opt/silicrab/repo,var/lib/scrab,var/cache/scrab,usr/share/silicrab}
 
-install -m755 /bin/busybox "$stage/bin/busybox"
+SX=${SX:-$root/bin/sx-linux-amd64}
+[ -x "$SX" ] || { echo "sx not found: $SX (run userland/build.sh)" >&2; exit 1; }
+install -m755 "$SX" "$stage/bin/sx"
 install -m755 "$root/bin/scrab" "$stage/bin/scrab"
-install -m755 "$here/init" "$stage/init"
-install -m644 "$here/scrab.toml" "$stage/etc/scrab/scrab.toml"
+
+# /init is `sx init`: mount pseudo filesystems, sync the index, hand the
+# console to our shell.  No busybox anywhere.
+ln -sf bin/sx "$stage/init"
+for app in $("$SX" --applets); do
+    case "$app" in
+        sh|init) continue ;;
+        mount|umount) ln -sf ../bin/sx "$stage/sbin/$app" ;;
+        *) ln -sf sx "$stage/bin/$app" ;;
+    esac
+done
+ln -sf sx "$stage/bin/sh"
+ln -sf ../bin/sx "$stage/sbin/init"
 
 cat > "$stage/etc/os-release" <<'EOF'
 NAME="Silicrab Linux"

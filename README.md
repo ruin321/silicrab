@@ -166,7 +166,7 @@ scrab install hello # 自动解出 libc6 / libcrypt1 / libgcc-s1 / gcc-12-base
 
 ## 可启动镜像（0.1 "SiC"）
 
-`image/` 下是一个能真开机的 live 镜像：Linux 6.6（自编，1 MB）+ 静态 busybox + 静态 scrab + 本地仓库。
+`image/` 下是一个能真开机的 live 镜像：Linux 6.6（自编，1 MB）+ **我们自己的用户空间 `sx`** + 静态 scrab + 本地仓库。没有 busybox。
 
 两种启动方式，用的是同一个内核和同一个 initramfs：
 
@@ -179,3 +179,17 @@ cd image
 ISO（`silicrab-live-0.1.iso`，13 MB，BIOS + UEFI 可引导）也可以直接丢给 VirtualBox / VMware / `dd` 到 U 盘。
 
 进去后 `scrab install -y suite` 会通过依赖解析装进 `helloapp`，`helloapp` 直接可跑。还没有 libc，所以 demo 包是静态链接的——共享库要等 LFS 线的 glibc。
+
+## 自己的用户空间：sx
+
+`userland/` 是发行版的用户空间：**一个静态 Go 二进制**，里面是 shell、PID 1 的 init 和 55 个命令。0.1 的 `/bin/sh`、`/bin/ls`、`/sbin/init` 全都是指向 `/bin/sx` 的符号链接，busybox 已经被踢出局。
+
+```sh
+sx                      # 交互 shell
+sx sh -c 'ls / | head'
+sx --applets            # 55 个命令：ls cat cp mv rm grep sort find stat ps df …
+```
+
+shell 支持单/双引号、`$VAR` `${VAR}` `$?` `$(命令替换)`、glob、管道、`<` `>` `>>` `2>`、`;` `&&` `||` `&`、变量赋值，内建 `cd exit export unset set pwd echo type umask . source`。还没实现 `if/for/while/case` 和作业控制——0.1 的 init 是 Go 而不是脚本，就是为了不依赖这些。
+
+细节见 `userland/README.md`。

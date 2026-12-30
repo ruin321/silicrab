@@ -2,7 +2,7 @@ name: live-image
 
 # Builds the bootable Silicrab live image:
 #   kernel (linux-6.6, tinyconfig + the switches in image/kernel-config.sh)
-#   initramfs (busybox + static scrab + local repo)
+#   initramfs (our own userland `sx` + static scrab + local repo)
 # and ships them as a .tar.xz. Pushing a v* tag also publishes a release.
 
 on:
@@ -27,11 +27,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            busybox-static cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev
+            cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev
 
       - name: build scrab (static)
         working-directory: scrab
         run: CGO_ENABLED=0 go build -trimpath -o ../bin/scrab .
+
+      - name: build userland sx (amd64 + arm64)
+        run: ./userland/build.sh
+
+      - name: build container rootfs (x86_64 + aarch64)
+        run: |
+          GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /tmp/arm64/scrab ./scrab 2>/dev/null             || (cd scrab && GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /tmp/arm64/scrab .)
+          ./image/build-rootfs.sh image/out
+          ARCH=arm64 SX="$PWD/bin/sx-linux-arm64" SCRAB=/tmp/arm64/scrab ./image/build-rootfs.sh image/out
 
       - name: fetch kernel
         # keep the 1.3 GB kernel tree out of the workspace, otherwise the source
@@ -90,7 +99,7 @@ jobs:
           # directory it archives makes tar fail with "file changed as we read it"
           mkdir -p "$RUNNER_TEMP/out"
           tar -C image -cJf "$RUNNER_TEMP/out/silicrab-live-${live_ver}.tar.xz" \
-            out run-qemu.sh build-image.sh build-iso.sh kernel-config.sh init scrab.toml recipes README.md
+            out run-qemu.sh build-image.sh build-iso.sh build-rootfs.sh kernel-config.sh scrab.toml recipes README.md
           XZ_OPT=-T0 tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' --exclude='linux-6.6*' --exclude='boot.log' \
               --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
               -cJf "$RUNNER_TEMP/out/silicrab-${scrab_ver}-src.tar.xz" .
@@ -106,6 +115,9 @@ jobs:
             image/out/bzImage
             image/out/silicrab-initramfs.cpio.gz
             image/out/silicrab-live-*.iso
+            image/out/silicrab-rootfs-*.tar.xz
+            bin/sx-linux-amd64
+            bin/sx-linux-arm64
             boot.log
 
       - name: publish release
