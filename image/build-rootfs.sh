@@ -38,13 +38,51 @@ done < <(/bin/busybox --list-full)
 ln -sf busybox "$stage/bin/sh"
 install -m755 "$root/bin/scrab" "$stage/bin/scrab"
 
-# container init: the runtime has already mounted /proc, /sys and /dev
+# container init.  PID 1 must not exit: a runtime that starts us without a
+# controlling terminal would hand `sh` an EOF on stdin, the shell would quit and
+# the container would be reported as "failed to boot".  So: bring the tree up,
+# attach a login shell to a console if one exists, otherwise idle as PID 1.
 cat > "$stage/sbin/init" <<'EOF'
 #!/bin/sh
-[ -d /run ] || mkdir -p /run
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+
+mkdir -p /run /var/run /tmp /var/log
+chmod 1777 /tmp 2>/dev/null
+
+# the runtime normally mounts these, but be self-sufficient if it does not
+mountpoint -q /proc 2>/dev/null || mount -t proc proc /proc 2>/dev/null
+mountpoint -q /sys  2>/dev/null || mount -t sysfs sysfs /sys 2>/dev/null
+if [ ! -c /dev/null ]; then
+    mount -t tmpfs tmpfs /dev 2>/dev/null
+    mknod -m 666 /dev/null c 1 3 2>/dev/null
+    mknod -m 666 /dev/zero c 1 5 2>/dev/null
+    mknod -m 666 /dev/console c 5 1 2>/dev/null
+fi
+
+[ -r /etc/hostname ] && hostname -F /etc/hostname 2>/dev/null
+
 # pull the official index once, so `scrab search` works on the first login
-/bin/scrab sync >/dev/null 2>&1 || true
-exec /bin/sh -l
+/bin/scrab sync >/dev/null 2>&1
+
+# stdin already a terminal (the usual case for a container runtime)
+if [ -t 0 ]; then
+    exec /bin/sh -l
+fi
+
+# otherwise look for a console to attach to
+for tty in /dev/console /dev/tty1 /dev/ttyS0; do
+    if [ -c "$tty" ] && ( exec 3<>"$tty" ) 2>/dev/null; then
+        exec 3>&-
+        exec setsid cttyhack /bin/sh -l <"$tty" >"$tty" 2>&1
+        break
+    fi
+done
+
+# no console: stay alive as PID 1 so the runtime sees a booted container
+while :; do
+    sleep 3600
+done
 EOF
 chmod 755 "$stage/sbin/init"
 
