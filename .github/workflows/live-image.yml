@@ -85,7 +85,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           tar -C image -cJf "$RUNNER_TEMP/out/silicrab-live-${live_ver}.tar.xz" \
             out run-qemu.sh build-image.sh build-iso.sh kernel-config.sh init scrab.toml recipes README.md
-          tar -T0 --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
+          XZ_OPT=-T0 tar --exclude-vcs --exclude='lfs/sources' --exclude='lfs/work' \
               --exclude='*.tar.gz' --exclude='*.tar.xz' --exclude='bin' --exclude='image/out' \
               -cJf "$RUNNER_TEMP/out/silicrab-${scrab_ver}-src.tar.xz" .
           mv "$RUNNER_TEMP/out/"*.tar.xz .
