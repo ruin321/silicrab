@@ -3,6 +3,7 @@ package main
 // shared helpers: utsname strings, uid/gid names, PATH lookup, exec
 
 import (
+	"sort"
 	"errors"
 	"fmt"
 	"os"
@@ -128,3 +129,10 @@ func execSelf(name string, args []string) int {
 }
 
 var _ = syscall.Exec
+
+// sortedEnv returns the environment sorted by name (stable `set` output).
+func sortedEnv() []string {
+	env := os.Environ()
+	sort.Strings(env)
+	return env
+}

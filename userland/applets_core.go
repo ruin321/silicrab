@@ -33,13 +33,43 @@ func cmdPrintf(args []string) int {
 	}
 	format := args[0]
 	rest := args[1:]
-	out, err := printfFormat(format, rest)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "printf: %v\n", err)
-		return 1
+	// bash semantics: reuse the format until every argument is consumed, but
+	// run it exactly once when the format consumes nothing
+	var b strings.Builder
+	for {
+		out, err := printfFormat(format, rest)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "printf: %v\n", err)
+			return 1
+		}
+		b.WriteString(out)
+		n := printfConsumed(format)
+		if n == 0 || n >= len(rest) {
+			break
+		}
+		rest = rest[n:]
 	}
-	fmt.Print(out)
+	fmt.Print(b.String())
 	return 0
+}
+
+// printfConsumed counts the arguments one pass of the format consumes.
+func printfConsumed(format string) int {
+	n := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] == '\\' {
+			i++
+			continue
+		}
+		if format[i] != '%' || i+1 >= len(format) {
+			continue
+		}
+		i++
+		if format[i] != '%' {
+			n++
+		}
+	}
+	return n
 }
 
 // printfFormat handles the handful of verbs we care about: %s %d %c %q %%.

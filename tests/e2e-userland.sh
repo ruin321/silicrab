@@ -31,7 +31,7 @@ check "append" "hi
 ho" "$sx" sh -c 'echo hi > '"$tmp"'/g; echo ho >> '"$tmp"'/g; cat '"$tmp"'/g'
 check "and-or" "fallback" "$sx" sh -c 'false || echo fallback'
 check "and-and" "ok" "$sx" sh -c 'true && echo ok'
-check "var" "v=1" "$sx" sh -c 'a=1; echo "v=\$a"'
+check "var" "v=1" "$sx" sh -c 'a=1; echo v=$a'
 check "cmdsubst" "$(uname -m)" "$sx" sh -c 'uname -m'
 check "glob" "1" "$sx" sh -c 'touch '"$tmp"'/x1; ls '"$tmp"'/x* | wc -l'
 check "grep -c" "2" "$sx" sh -c 'printf "a\nb\na\n" | grep -c a'
@@ -39,6 +39,33 @@ check "sort -n" "1" "$sx" sh -c 'printf "3\n1\n2\n" | sort -n | head -1'
 check "find" "$tmp/x1" "$sx" find "$tmp" -name x1
 check "test -f" "yes" "$sx" sh -c '[ -f '"$tmp"'/x1 ] && echo yes'
 check "ls -l symlink" "sh -> sx" "$sx" sh -c 'ln -s sx '"$tmp"'/sh; ls -l '"$tmp"'/sh | sed "s/.*sh -> /sh -> /"'
+check "if/elif/else" "b" "$sx" sh -c 'x=2; if [ "$x" = 1 ]; then echo a; elif [ "$x" = 2 ]; then echo b; else echo c; fi'
+check "if false" "no" "$sx" sh -c 'if false; then echo yes; else echo no; fi'
+check "nested if" "inner" "$sx" sh -c 'if true; then if false; then echo x; else echo inner; fi; fi'
+check "for loop" "1 2 3 " "$sx" sh -c 'for i in 1 2 3; do printf "%s " "$i"; done; echo'
+check "for glob" "3" "$sx" sh -c 'touch '"$tmp"'/gx1 '"$tmp"'/gx2 '"$tmp"'/gx3; for f in '"$tmp"'/gx*; do echo "$f"; done | wc -l'
+check "while" "3" "$sx" sh -c 'n=1; while [ "$n" -lt 3 ]; do n=3; echo "$n"; done | tail -1'
+check "until" "3" "$sx" sh -c 'n=0; until [ "$n" = 3 ]; do n=3; done; echo "$n"'
+check "break/continue" "1 3 " "$sx" sh -c 'for i in 1 2 3 4; do if [ "$i" = 2 ]; then continue; fi; if [ "$i" = 4 ]; then break; fi; printf "%s " "$i"; done; echo'
+check "case" "b" "$sx" sh -c 'v=beta; case "$v" in a*) echo a;; b*) echo b;; *) echo other;; esac'
+check "case alt" "ab" "$sx" sh -c 'v=b; case "$v" in a|b) echo ab;; *) echo no;; esac'
+check "function" "hi bob" "$sx" sh -c 'greet() { echo "hi $1"; }; greet bob'
+check "function return" "7" "$sx" sh -c 'f() { return 7; }; f; echo $?'
+check "function shift" "b c" "$sx" sh -c 'f() { shift; echo "$*"; }; f a b c'
+check "positional" "2 a b" "$sx" sh -c 'set -- a b; echo "$# $1 $2"'
+check "subshell" "sub" "$sx" sh -c '(echo sub)'
+check "brace group" "grp" "$sx" sh -c '{ echo grp; }'
+check "heredoc" "hi x" "$sx" sh -c 'v=x
+cat <<E
+hi $v
+E'
+check "heredoc quoted" 'hi $v' "$sx" sh -c "cat <<'E'
+hi \$v
+E"
+check "2>&1" "1" "$sx" sh -c 'ls /nope 2>&1 | wc -l'
+check "pipe builtin" "1" "$sx" sh -c 'set | grep -c "^PATH="'
+check "eval" "5" "$sx" sh -c 'c="echo 5"; eval "$c"'
+check "local-var-in-script" "v=9" "$sx" sh -c 'v=9; echo "v=$v"'
 check "no busybox" "" "$sx" sh -c 'ls /bin/busybox 2>/dev/null'
 
 echo

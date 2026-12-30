@@ -190,6 +190,6 @@ sx sh -c 'ls / | head'
 sx --applets            # 55 个命令：ls cat cp mv rm grep sort find stat ps df …
 ```
 
-shell 支持单/双引号、`$VAR` `${VAR}` `$?` `$(命令替换)`、glob、管道、`<` `>` `>>` `2>`、`;` `&&` `||` `&`、变量赋值，内建 `cd exit export unset set pwd echo type umask . source`。还没实现 `if/for/while/case` 和作业控制——0.1 的 init 是 Go 而不是脚本，就是为了不依赖这些。
+shell 是词法 + 递归下降语法树 + 执行器：引号与转义、`$VAR` `${VAR}` `$?` `$#` `$@` `$(命令替换)`、glob、管道、`<` `>` `>>` `2>` `>&N`、heredoc（`<<EOF` / `<<'EOF'`）、`;` `&&` `||` `&`、变量赋值、`if/elif/else`、`while/until`、`for`、`case`、函数与 `return`、`break/continue`、`shift`、`{ }`/`( )`，内建 `cd exit export unset set pwd echo type umask . source break continue return shift jobs wait read : eval exec`。变量在**运行时**展开（`x=5; echo $x` 得到 5）。还没做：算术 `$(( ))`、`[[ ]]`、`fg/bg`、`trap`。
 
 细节见 `userland/README.md`。

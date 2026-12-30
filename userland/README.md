@@ -31,18 +31,23 @@ sx --applets          # 列出所有命令
 
 ## shell 支持什么
 
-- 词法：单/双引号、反斜杠转义、`$VAR` `${VAR}` `$?`、`$(命令替换)`
-- glob：`*` `?` `[a-z]`
-- 列表：`;` 换行 `&&` `||` `&`（后台）
-- 重定向：`<` `>` `>>` `2>` `2>>`
-- 管道：`|`（任意级）
-- 变量赋值：`FOO=bar`、`FOO=bar cmd`
-- 内建：`cd exit export unset set pwd echo type umask . source`
-- 提示符取 `PS1`，登录时读 `/etc/profile`
+shell 是真正的 **词法 → 递归下降语法树 → 执行器** 三段式，不是一次性切分字符串：
 
-**还没实现**：`if / for / while / case`、函数、`||` 之外的条件语法、作业控制
-（`jobs/fg/bg`）、`~~` 之类的扩展。0.1 的 init 是 Go 而不是脚本，正是为了不依赖
-这些；真要写复杂脚本，等 0.2 带 glibc 后把 bash 编出来再替换。
+- 词法：单/双引号、反斜杠转义（引号内的 `\$` 保持字面）、`$VAR` `${VAR}` `$?` `$#` `$$` `$0` `$@` `$*` `$1..$9`
+- **变量在运行时展开**，所以 `x=5; echo $x` 看到的是 5，而不是解析时的空值
+- 命令替换 `$(...)`、glob：`*` `?` `[a-z]`
+- 列表：`;` 换行 `&&` `||` `&`（后台）+ `jobs`/`wait`
+- 重定向：`<` `>` `>>` `2>` `2>>` `>&N` `2>&1`，以及 **heredoc** `<<EOF` `<<-EOF` `<<'EOF'`（带/不带变量展开）
+- 管道：`|`（任意级；全外部命令走真 pipe 并发，含内建/函数时逐段内存缓冲）
+- **控制流**：`if / elif / else / fi`、`while`、`until`、`for name in ...`、`case ... in pat|pat) ... ;; esac`
+- **函数**：`f() { ...; }`、`function f { ...; }`，`return` / `$?` / `$#` / 位置参数 / `shift`
+- 复合命令：`{ ...; }`、`( ... )`（同进程执行，不是真 fork）
+- 变量赋值：`FOO=bar`、`FOO=bar cmd`
+- 内建：`cd exit export unset set pwd echo type umask . source break continue return shift jobs wait read : eval exec`
+- 提示符取 `PS1`（支持 `\w \u \h \$`），登录时读 `/etc/profile`
+
+还在路上的：`[[ ]]`/算术 `$(( ))`、管道内真 fork 的子 shell、`fg`/`bg` 作业控制、
+`trap` 信号。回归用 `tests/e2e-userland.sh`（40 项，包含控制流与 heredoc）。
 
 ## applet 清单
 
@@ -75,7 +80,9 @@ umount uname uniq wc which whoami yes
 | 文件 | 内容 |
 | --- | --- |
 | `main.go` | applet 分发（`argv[0]` 或 `sx <applet>`） |
-| `shell.go` | 词法/解析/执行，内建命令，命令替换 |
+| `shell_lex.go` | 词法：引号、转义、`$` 表达式、heredoc 预处理 |
+| `shell_parse.go` | 递归下降语法分析，产出 AST |
+| `shell_exec.go` | 执行器：列表/管道/重定向/内建/函数/控制流 |
 | `init.go` | PID 1 |
 | `applets_core.go` | echo printf pwd true false yes basename dirname seq sleep sync env which id whoami uname hostname date clear tee |
 | `applets_fs.go` | ls cat cp mv rm mkdir rmdir ln chmod touch head tail wc |
