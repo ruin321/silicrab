@@ -12,6 +12,12 @@ import (
 )
 
 func cmdInit(args []string) int {
+	// `sx init --mounts` only does the filesystem setup: handy to test the
+	// mounts from a chroot without actually being PID 1.
+	if len(args) > 0 && args[0] == "--mounts" {
+		mountAll()
+		return 0
+	}
 	// PID 1 has no controlling terminal when Droidspaces boots it, so every
 	// failure path here must keep the process alive: otherwise the container
 	// is torn down with "failed to boot correctly".
@@ -84,21 +90,35 @@ func runShell() int {
 }
 
 func mountAll() {
-	type mnt struct{ dev, dir, fstype string }
+	type mnt struct{ dev, dir, fstype, opts string }
 	list := []mnt{
-		{"proc", "/proc", "proc"},
-		{"sysfs", "/sys", "sysfs"},
-		{"devpts", "/dev/pts", "devpts"},
-		{"tmpfs", "/run", "tmpfs"},
-		{"tmpfs", "/tmp", "tmpfs"},
+		{"proc", "/proc", "proc", ""},
+		{"sysfs", "/sys", "sysfs", ""},
+		{"tmpfs", "/run", "tmpfs", ""},
+		{"tmpfs", "/tmp", "tmpfs", ""},
 	}
 	for _, m := range list {
 		os.MkdirAll(m.dir, 0755)
-		if err := syscall.Mount(m.dev, m.dir, m.fstype, 0, ""); err != nil {
+		if err := syscall.Mount(m.dev, m.dir, m.fstype, 0, m.opts); err != nil {
 			say(fmt.Sprintf("silicrab init: mount %s: %v", m.dir, err))
 		}
 	}
 	ensureDevNodes()
+	// a pty needs both halves: devpts mounted with a usable ptmxmode, and
+	// /dev/ptmx pointing at it. Droidspaces' `enter` allocates a pty inside the
+	// container, so without this it dies with "openpty failed".
+	os.MkdirAll("/dev/pts", 0755)
+	if err := syscall.Mount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=0620,ptmxmode=0666"); err != nil && err != syscall.EBUSY {
+		say(fmt.Sprintf("silicrab init: mount /dev/pts: %v", err))
+	}
+	ensurePtmx()
+	if fi, err := os.Stat("/dev/ptmx"); err == nil {
+		say(fmt.Sprintf("silicrab init: /dev/ptmx ready (%s)", fi.Mode()))
+	} else {
+		say(fmt.Sprintf("silicrab init: no /dev/ptmx: %v (pty logins will not work)", err))
+	}
+	os.MkdirAll("/dev/shm", 0755)
+	_ = syscall.Mount("tmpfs", "/dev/shm", "tmpfs", 0, "mode=1777")
 }
 
 func ensureDevNodes() {
@@ -128,6 +148,26 @@ func ensureDevNodes() {
 		os.Symlink("/proc/self/fd/1", "/dev/stdout")
 		os.Symlink("/proc/self/fd/2", "/dev/stderr")
 	}
+}
+
+// ensurePtmx makes sure /dev/ptmx exists, which is what openpty() opens.
+func ensurePtmx() {
+	if _, err := os.Stat("/dev/ptmx"); err == nil {
+		return
+	}
+	// the modern way: ptmx lives inside the devpts mount
+	if err := os.Symlink("pts/ptmx", "/dev/ptmx"); err == nil {
+		if _, err := os.Stat("/dev/ptmx"); err == nil {
+			return
+		}
+		os.Remove("/dev/ptmx")
+	}
+	// fallback: a char device on whatever /dev is
+	if err := syscall.Mknod("/dev/ptmx", syscall.S_IFCHR|0666, int(mkdev(5, 2))); err != nil {
+		say(fmt.Sprintf("silicrab init: /dev/ptmx: %v", err))
+		return
+	}
+	_ = os.Chmod("/dev/ptmx", 0666)
 }
 
 func mkdev(major, minor uint32) uint64 {
