@@ -164,6 +164,17 @@ scrab install hello # 自动解出 libc6 / libcrypt1 / libgcc-s1 / gcc-12-base
 
 不能真跑的时候（非 root，或目标 root 里还没有 `/bin/sh`），不会假装：脚本存着不执行，改用翻译后的 `ldconfig` / `daemon-reload` / `update-alternatives` hook，并打一条说清原因的警告。要彻底关掉：`--no-foreign-scripts`。
 
+### 网络与 TLS
+
+容器运行时只会给一个网卡和一个 DHCP 服务器，所以 0.1 自带 DHCP 客户端（`sx dhcp eth0`，
+init 启动时自动跑）：用原始套接字收发 DHCP，ioctl 配地址掩码，netlink 加默认路由，最后把
+租约里的 DNS 写进 `/etc/resolv.conf`。没有这一步，容器里就是"有网卡、没地址、没路由"，
+`scrab sync https://...` 只会报 `network is unreachable`。
+
+rootfs 里同时带了 CA 证书（`/etc/ssl/certs/ca-certificates.crt`）和一个真实的
+`/etc/resolv.conf` 文件（运行时要用它当 bind mount 的目标）。少了这两样，https 源会分别
+报 `x509: certificate signed by unknown authority` 和 DNS 解析失败。
+
 ## 可启动镜像（0.1 "SiC"）
 
 `image/` 下是一个能真开机的 live 镜像：Linux 6.6（自编，1 MB）+ **我们自己的用户空间 `sx`** + 静态 scrab + 本地仓库。没有 busybox。
