@@ -37,6 +37,9 @@ done
 ln -sf sx "$stage/bin/sh"
 ln -sf ../bin/sx "$stage/sbin/init"
 
+# package manager config points at the local repo baked into the image
+install -m644 "$here/scrab.toml" "$stage/etc/scrab/scrab.toml"
+
 cat > "$stage/etc/os-release" <<'EOF'
 NAME="Silicrab Linux"
 PRETTY_NAME="Silicrab Linux 0.1 (SiC)"
