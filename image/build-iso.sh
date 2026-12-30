@@ -1,0 +1,46 @@
+#!/bin/bash
+# Wrap the live kernel + initramfs into a bootable ISO (BIOS + UEFI) so the
+# distro can be started from VirtualBox / VMware / a USB stick / QEMU -cdrom
+# without passing -kernel/-initrd by hand.
+#
+# Requirements on the build host: grub-mkrescue (grub-pc-bin + grub-efi-amd64-bin
+# + xorriso + mtools).
+#
+# Usage: ./build-iso.sh [outdir]
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/out}
+ver=0.1
+
+[ -f "$out/bzImage" ] || { echo "missing $out/bzImage (run build-image.sh first)" >&2; exit 1; }
+[ -f "$out/silicrab-initramfs.cpio.gz" ] || { echo "missing $out/silicrab-initramfs.cpio.gz" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+root="$work/iso"
+mkdir -p "$root/boot/grub"
+
+cp "$out/bzImage" "$root/boot/bzImage"
+cp "$out/silicrab-initramfs.cpio.gz" "$root/boot/silicrab-initramfs.cpio.gz"
+
+cat > "$root/boot/grub/grub.cfg" <<'EOF'
+set timeout=5
+set default=0
+
+menuentry "Silicrab Linux 0.1 (SiC) - live" {
+    linux /boot/bzImage console=tty0 console=ttyS0,115200 quiet
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+
+menuentry "Silicrab Linux 0.1 (SiC) - live (serial console only)" {
+    linux /boot/bzImage console=ttyS0,115200 quiet
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+EOF
+
+grub-mkrescue -o "$out/silicrab-live-$ver.iso" "$root" \
+    -- -volid SILICRAB 2>"$work/grub.err" || { cat "$work/grub.err" >&2; exit 1; }
+
+echo "wrote $out/silicrab-live-$ver.iso ($(du -h "$out/silicrab-live-$ver.iso" | cut -f1))"
+echo "boot it with: qemu-system-x86_64 -cdrom $out/silicrab-live-$ver.iso -m 256M -nographic"

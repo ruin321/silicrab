@@ -168,9 +168,14 @@ scrab install hello # 自动解出 libc6 / libcrypt1 / libgcc-s1 / gcc-12-base
 
 `image/` 下是一个能真开机的 live 镜像：Linux 6.6（自编，1 MB）+ 静态 busybox + 静态 scrab + 本地仓库。
 
+两种启动方式，用的是同一个内核和同一个 initramfs：
+
 ```bash
 cd image
-./run-qemu.sh out/bzImage out/silicrab-initramfs.cpio.gz
+./run-qemu.sh out/bzImage out/silicrab-initramfs.cpio.gz      # 直接喂内核
+./build-iso.sh out && qemu-system-x86_64 -cdrom out/silicrab-live-0.1.iso -m 256M -nographic   # 走 GRUB 的 ISO
 ```
+
+ISO（`silicrab-live-0.1.iso`，13 MB，BIOS + UEFI 可引导）也可以直接丢给 VirtualBox / VMware / `dd` 到 U 盘。
 
 进去后 `scrab install -y suite` 会通过依赖解析装进 `helloapp`，`helloapp` 直接可跑。还没有 libc，所以 demo 包是静态链接的——共享库要等 LFS 线的 glibc。

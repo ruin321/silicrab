@@ -11,7 +11,13 @@
 
 ```bash
 ./run-qemu.sh bzImage silicrab-initramfs.cpio.gz
+
+# 或者打成一个 GRUB 引导的 ISO，VirtualBox/VMware/U 盘都能用
+./build-iso.sh out
+qemu-system-x86_64 -cdrom out/silicrab-live-0.1.iso -m 256M -nographic
 ```
+
+ISO 里就一个 `grub.cfg`、`/boot/bzImage`、`/boot/silicrab-initramfs.cpio.gz`，没有别的东西；它和 `run-qemu.sh` 跑的是同一套用户空间。
 
 约 1 秒进 shell，`Ctrl-A` 再 `X` 退出。实测会话（QEMU，256 MB 内存）：
 
