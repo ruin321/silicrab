@@ -60,6 +60,13 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/image/out"
           cp arch/x86/boot/bzImage "$GITHUB_WORKSPACE/image/out/bzImage"
           cp .config "$GITHUB_WORKSPACE/image/out/kernel.config"
+          # An installed system boots this kernel off a disk, so the disk stack
+          # is not optional. Print what the config actually decided and stop here
+          # if PCI/mkfs-relevant symbols were dropped by olddefconfig.
+          grep -E '^CONFIG_(PCI|PCI_MSI|ATA|ATA_PIIX|ATA_GENERIC|SATA_AHCI|SCSI|BLK_DEV_SD|EXT2_FS|MSDOS_PARTITION|VIRTIO_BLK|DEVTMPFS)=' "$GITHUB_WORKSPACE/image/out/kernel.config" | sort
+          for sym in PCI ATA ATA_PIIX SCSI BLK_DEV_SD EXT2_FS MSDOS_PARTITION DEVTMPFS; do
+            grep -q "^CONFIG_$sym=y" "$GITHUB_WORKSPACE/image/out/kernel.config" || { echo "kernel config lost CONFIG_$sym"; grep -i "$sym" "$GITHUB_WORKSPACE/image/out/kernel.config"; exit 1; }
+          done
 
       - name: build installer
         working-directory: installer
@@ -83,6 +90,8 @@ jobs:
           # that noise must not look like losing the whole run.
           ( sleep 6
             echo 'ls -l /opt/silicrab/install'
+            echo 'cat /proc/partitions'
+            echo 'ls -l /dev | head -30'
             echo 'silicrab-install --auto /dev/sda --hostname silicon --yes > /tmp/inst.log 2>&1; echo INSTALL_RC=$?'
             sleep 70
             echo 'cat /tmp/inst.log'
