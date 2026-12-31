@@ -100,9 +100,9 @@ check("history file is written",
 
 # 2. Ctrl-A then typing inserts at the start of the line
 mark = len(s.out)
-s.send(b"\x15")           # kill the recalled line
-s.send(b"bc\r")           # a command that will fail, harmless
-s.send(b"\x15")
+s.send(b"\x15")           # kill the recalled line (do not type a command here:
+                          # anything interactive would take over the terminal
+                          # and the checks below would be talking to it)
 s.send(b"echo tail")
 s.send(b"\x01")           # crtl-a -> start of line
 s.send(b"X")
