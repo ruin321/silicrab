@@ -30,7 +30,7 @@ FPS = 4
 # sendkey names for the characters the installer needs typed.
 CHARMAP = {
     " ": "spc", "-": "minus", ".": "dot", "/": "slash", "=": "equal",
-    ",": "comma", "\n": "ret", "\t": "tab", "_": "shift-minus",
+    ",": "comma", "\n": "ret", "\r": "ret", "\t": "tab", "_": "shift-minus",
     "up": "up", "down": "down", "left": "left", "right": "right",
     "esc": "esc", "bs": "backspace",
 }
@@ -135,7 +135,7 @@ def wait_quiet(q, frames_dir, need=4, limit=800):
     return limit
 
 
-def record(q, frames_dir, duration, script, serial=None, stop_when=None, start_quiet=False):
+def record(q, frames_dir, duration, script, serial=None, stop_when=None, start_quiet=False, queue_after=None):
     """Grab a frame every 1/FPS seconds and run the key script at its times.
 
     script is a list of (t, text) fired once when elapsed passes t.
@@ -148,11 +148,19 @@ def record(q, frames_dir, duration, script, serial=None, stop_when=None, start_q
     start = time.time()
     n = 0
     pending = sorted(script)
+    deferred = queue_after
     stopped_at = None
     while True:
         elapsed = time.time() - start
         if elapsed > duration:
             break
+        if deferred and serial_has(deferred[0], deferred[1]):
+            # the machine has reached the marker; everything queued behind it is
+            # timed from here, so the keys land after the shell exists
+            for delay, text in deferred[2]:
+                pending.append((elapsed + delay, text))
+            pending.sort()
+            deferred = None
         if stop_when and stopped_at is None and serial and serial_has(serial, stop_when):
             stopped_at = elapsed
         if stopped_at is not None and elapsed - stopped_at > 4.0:
@@ -257,68 +265,38 @@ def wait_prompt(fd, needle=b"silicrab:/#", limit=300):
 
 
 def phase_install(a):
-    """Record the guided install on the VGA screen.
+    """Record the guided install as a person would do it: keys into the VGA
+    console, menus painted on the same screen.
 
-    Keys travel down the serial line and the menus are drawn on /dev/tty0. Both
-    halves of that matter: the serial line is the only input path that can be
-    driven from outside with a usable clock, and tty0 is the screen, so what the
-    video shows is the screen the installer really painted.
+    The PS/2 keyboard does reach the guest (the kernel registers
+    serio0/input0, just a few seconds after the shell appears), so the input path
+    here is the real one rather than a workaround over the serial line.
     """
     qmp = os.path.join(a.out, "install.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
-    proc = run_qemu(a, qmp, a.kernel, a.initrd, "console=ttyS0,115200", a.disk, "pty")
+    proc = run_qemu(a, qmp, a.kernel, a.initrd, "console=tty0", a.disk, None)
     q = QMP(qmp)
-    pty = find_pty(q)
-    print("  serial pty %s" % pty, flush=True)
-    fd = os.open(pty, os.O_RDWR | os.O_NOCTTY)
-    if not wait_prompt(fd):
-        raise SystemExit("the live image never reached a prompt on the serial line")
-    serial_tail(fd, 0.5)
-    print("  prompt reached, starting the installer", flush=True)
-
+    # guest boot under TCG has no reliable speed and the live initramfs unpacks
+    # ~15MB, so this is a budget rather than a promise; the frames confirm it
+    time.sleep(a.skip)
     frames = os.path.join(a.out, "install")
     if os.path.isdir(frames):
         for f in os.listdir(frames):
             os.unlink(os.path.join(frames, f))
     os.makedirs(frames, exist_ok=True)
-
-    # the installer keeps its stdin on ttyS0 (keys from here) and paints on tty0
-    os.write(fd, b"silicrab-install </dev/ttyS0 >/dev/tty0 2>&1\n")
-
-    start = time.time()
-    steps = [
-        (4.0, b"\r"),                     # welcome -> continue
-        (6.5, b"\r"),                     # target list -> disk
-        (9.0, b"\r"),                     # disk list -> first disk
-        (11.5, b"\x1b[B\r"),              # cancel -> erase and install
-        (14.0, b"silicon\r"),             # hostname
-        (17.0, b"\r"),                    # empty root password
-        (19.5, b"\x1b[B\r"),             # back -> start installing
+    script = [
+        (2.0, "silicrab-install\r"),
+        (9.0, "\r"),                      # welcome -> continue
+        (13.0, "\r"),                     # target list -> disk
+        (17.0, "\r"),                     # disk list -> first disk
+        (21.0, "\x1b[B\r"),               # cancel -> erase and install
+        (26.0, "silicon\r"),              # hostname
+        (31.0, "\r"),                     # empty root password
+        (35.0, "\x1b[B\r"),              # back -> start installing
     ]
-    n = 0
-    quiet = 0
-    prev = None
-    while True:
-        elapsed = time.time() - start
-        if elapsed > a.duration:
-            break
-        while steps and elapsed >= steps[0][0]:
-            _, keys = steps.pop(0)
-            os.write(fd, keys)
-        path = os.path.join(frames, "f%05d.ppm" % n)
-        q.cmd("screendump", filename=path)
-        with open(path, "rb") as fh:
-            sig = hash(fh.read()[600:][::257])
-        quiet = quiet + 1 if sig == prev else 0
-        prev = sig
-        n += 1
-        # the run ends on the finished page, which waits for a key: a screen
-        # that has stopped changing after the install phase began is the end
-        if elapsed > 45.0 and quiet >= 10:
-            break
-        time.sleep(1.0 / FPS)
-    print("  install: %d frames, %.0fs" % (n, time.time() - start), flush=True)
+    n = record(q, frames, a.duration, script)
+    print("  install: %d frames" % n, flush=True)
     try:
         q.cmd("quit")
     except SystemExit:
@@ -328,6 +306,13 @@ def phase_install(a):
 
 
 def phase_boot(a):
+    """Record the disk booting on its own: GRUB, the kernel it finds there, the
+    init that lives on that root, and a shell on the screen.
+
+    No -kernel and no -initrd are passed, so everything shown comes off the
+    disk. The kernel log goes to the serial line as well as the screen, which
+    gives a clock tied to the emulated machine rather than to the wall clock.
+    """
     qmp = os.path.join(a.out, "boot.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
@@ -336,26 +321,27 @@ def phase_boot(a):
         os.unlink(serial)
     proc = run_qemu(a, qmp, "", "", "", a.disk, serial)
     q = QMP(qmp)
-    # GRUB picks the first entry after its timeout; the installed system's own
-    # init then announces itself, and a shell shows what actually landed on the
-    # disk.
-    # The whole boot is recorded: GRUB's menu, the kernel, init, the shell. The
-    # ready moment is found by watching the screen go quiet, and the commands
-    # follow it.
-    script = [
-        (1.5, "cat /etc/hostname\n"),
-        (5.0, "uname -r\n"),
-        (8.5, "ls /boot\n"),
-        (12.0, "scrab list --installed\n"),
-    ]
     frames = os.path.join(a.out, "boot")
-    n = record(q, frames, a.duration, script, start_quiet=True)
+    if os.path.isdir(frames):
+        for f in os.listdir(frames):
+            os.unlink(os.path.join(frames, f))
+    script = [(1.0, "cat /etc/hostname\r")]
+    n = record(q, frames, a.duration, script, serial=serial,
+               queue_after=(serial, "Run /sbin/init", [
+                   (14.0, "\r"),
+                   (15.0, "cat /etc/hostname\r"),
+                   (19.0, "uname -r\r"),
+                   (23.0, "ls /boot\r"),
+                   (28.0, "scrab list --installed\r"),
+               ]))
     try:
         q.cmd("quit")
     except SystemExit:
         pass
     proc.wait(timeout=30)
-    print("boot: %d frames" % n)
+    if not serial_has(serial, "Run /sbin/init"):
+        raise SystemExit("the installed disk never reached init")
+    print("boot: %d frames" % n, flush=True)
     return encode(frames, os.path.join(a.out, "boot.mp4"))
 
 
@@ -367,6 +353,7 @@ def main():
     p.add_argument("--initrd", default="image/out/silicrab-initramfs.cpio.gz")
     p.add_argument("--disk", required=True)
     p.add_argument("--duration", type=float, default=0.0)
+    p.add_argument("--skip", type=float, default=175.0)
     a = p.parse_args()
 
     if not a.duration:

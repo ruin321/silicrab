@@ -9,30 +9,60 @@ import (
 )
 
 // The installer owns the whole screen: it is the first thing a user sees after
-// the live image boots, so it has to look deliberate. Everything here is plain
-// ANSI - no curses, no ncurses, no terminfo database in the rootfs.
+// the live image boots, so it has to look deliberate.
+//
+// Everything here is plain ANSI plus CP437 bytes, and that is a hard constraint
+// rather than a preference. The console is a VGA text mode screen: its font is
+// the 8x16 CP437 set, so a Unicode box character has no glyph and comes out as a
+// block, and a Chinese character comes out as two blocks. The frame, the bar and
+// the arrows therefore use single bytes that map to real glyphs (0xC9 is the
+// top-left double corner, 0xDB a solid block), and all text is ASCII. Colours are
+// the 16 the console can actually show; 256-colour SGR is ignored there.
 
 const (
 	esc = "\x1b"
-	// Silicrab's palette: carbon black background, silicon-grey text, one warm
-	// accent for whatever needs attention.
+
+	// Silicrab's palette: silicon-grey text, one warm accent for whatever needs
+	// attention, and reverse video for bands - which is how installers have
+	// marked a title bar since DOS.
 	reset  = esc + "[0m"
-	dim    = esc + "[2m"
 	bold   = esc + "[1m"
-	accent = esc + "[38;5;180m" // SiC amber
-	green  = esc + "[38;5;114m"
-	red    = esc + "[38;5;174m"
-	bar    = esc + "[48;5;236m"
+	accent = esc + "[1;33m" // bright amber
+	green  = esc + "[1;32m"
+	red    = esc + "[1;31m"
+	cyan   = esc + "[1;36m"
+	white  = esc + "[1;37m"
+	grey   = esc + "[0;37m"
+	rev    = esc + "[7m" // reverse video: a band
+)
+
+// CP437 glyphs, written as raw bytes because that is what the console decodes.
+const (
+	gTL  = "\xc9" // double top-left corner
+	gTR  = "\xbb"
+	gBL  = "\xc8"
+	gBR  = "\xbc"
+	gHZ  = "\xcd" // double horizontal
+	gVT  = "\xba" // double vertical
+	gBlk = "\xdb" // solid block
+	gShd = "\xb0" // light shade
+	gArr = "\x10" // arrow right
+	gOK  = "\xfb" // check mark
+	gBad = "\xfe" // solid square, used for failures
 )
 
 var out = os.Stdout
 
 func w(s string) { out.WriteString(s) }
 
+// Screen is a fixed frame with a content area inside it. Every drawing call
+// positions itself absolutely, so nothing scrolls: a scrolled text screen would
+// push the frame off the top and ruin the only thing that makes this look like
+// an installer.
 type Screen struct {
 	cols, rows int
-	drawn      int // how many body lines are on screen; used to clear the body
-	bodyStart  int // screen row where the content area begins
+	cur        int // current content row
+	top, bot   int // first and last usable content row
 	logLines   []string
 }
 
@@ -57,68 +87,117 @@ func (s *Screen) measure() {
 }
 
 func (s *Screen) width() int {
-	if s.cols > 76 {
-		return 76
+	if s.cols > 78 {
+		return 78
 	}
 	return s.cols - 2
 }
 
-// frame draws the fixed chrome: a header band with the product name and a
-// footer with the one key the current page responds to.
+// at moves the cursor to a 1-based screen position.
+func (s *Screen) at(row, col int) {
+	w(fmt.Sprintf("%s[%d;%dH", esc, row, col))
+}
+
+// frame paints the chrome: a title band across the top holding the product name
+// and the step, a double-line box around the content, and a reverse-video status
+// band at the bottom holding the keys the page responds to.
 func (s *Screen) frame(title, step, footer string) {
-	w(esc + "[H")
-	width := s.width()
-	w(bar + bold + "  Silicrab Linux " + accent + "0.1 \"SiC\"" + reset + bar + dim)
-	pad := width - 22 - len(stripANSI(title)) - len(stripANSI(step))
+	w(esc + "[2J")
+	inner := s.width()
+	s.top, s.bot = 3, s.rows-3
+	if s.bot < s.top+4 {
+		s.bot = s.top + 4
+	}
+
+	// title band: reverse video, full width
+	left := " Silicrab Linux 0.1 \"SiC\" "
+	pad := s.cols - len(left) - len(step) - 2
 	if pad < 1 {
 		pad = 1
 	}
-	w(strings.Repeat(" ", pad) + step + reset)
-	w(esc + "[K\r\n")
-	w(reset + "\r\n")
+	s.at(1, 1)
+	w(rev + bold + left + strings.Repeat(gHZ, pad) + " " + step + " " + reset)
+
+	// box around the content
+	s.at(2, 1)
+	w(cyan + gTL + strings.Repeat(gHZ, inner) + gTR + reset)
+	for row := s.top; row <= s.bot; row++ {
+		s.at(row, 1)
+		w(cyan + gVT + reset)
+		s.at(row, inner+2)
+		w(cyan + gVT + reset)
+	}
+	s.at(s.bot+1, 1)
+	w(cyan + gBL + strings.Repeat(gHZ, inner) + gBR + reset)
+
 	if title != "" {
-		w("  " + bold + title + reset + "\r\n\r\n")
+		s.cur = s.top
+		s.at(s.cur, 3)
+		w(white + title + reset)
+		s.cur++
 	}
-	s.drawn = 0
+
+	// status band at the very bottom
+	s.at(s.rows, 1)
+	if footer == "" {
+		footer = "Enter  continue    Esc  back"
+	}
+	text := " " + footer + " "
+	if len(text) > s.cols {
+		text = text[:s.cols]
+	}
+	w(rev + text + strings.Repeat(" ", max(0, s.cols-len(text))) + reset)
+	s.cur = s.top + 3
 }
 
-func (s *Screen) foot(text string) {
-	w(esc + "[H") // not used: footer is drawn inline at the bottom instead
+// label writes a line of text at the current content row.
+func (s *Screen) label(col int, format string, a ...any) {
+	if s.cur > s.bot {
+		return
+	}
+	s.at(s.cur, col)
+	w(esc + "[K" + fmt.Sprintf(format, a...) + reset)
+	s.cur++
 }
 
-// body prints one indented line of page content.
+// body is label at column 3, the usual content indent.
 func (s *Screen) body(format string, a ...any) {
-	line := fmt.Sprintf(format, a...)
-	for _, l := range strings.Split(line, "\n") {
-		w("  " + l + reset + esc + "[K\r\n")
-		s.drawn++
+	for _, l := range strings.Split(fmt.Sprintf(format, a...), "\n") {
+		s.label(3, "%s", l)
 	}
 }
 
-func (s *Screen) blank() {
-	w(esc + "[K\r\n")
-	s.drawn++
-}
+func (s *Screen) blank() { s.cur++ }
 
-// box draws a framed block of text, sized to the widest line.
+// box draws a framed block inside the content area, sized to its widest line.
 func (s *Screen) box(lines []string, colour string) {
 	inner := 0
 	for _, l := range lines {
-		if n := len([]rune(stripANSI(l))); n > inner {
+		if n := len(stripANSI(l)); n > inner {
 			inner = n
 		}
 	}
-	if inner > s.width()-4 {
-		inner = s.width() - 4
+	if inner > s.width()-6 {
+		inner = s.width() - 6
 	}
-	w("  " + colour + "╭" + strings.Repeat("─", inner+2) + "╮" + reset + "\r\n")
+	s.at(s.cur, 3)
+	w(colour + gTL + strings.Repeat(gHZ, inner+2) + gTR + reset)
+	s.cur++
 	for _, l := range lines {
-		n := len([]rune(stripANSI(l)))
-		w("  " + colour + "│" + reset + " " + l + strings.Repeat(" ", inner-n+1) + colour + "│" + reset + "\r\n")
-		s.drawn++
+		if s.cur > s.bot {
+			return
+		}
+		n := len(stripANSI(l))
+		s.at(s.cur, 3)
+		w(colour + gVT + reset + " " + l + strings.Repeat(" ", max(0, inner-n+1)) + colour + gVT + reset)
+		s.cur++
 	}
-	w("  " + colour + "╰" + strings.Repeat("─", inner+2) + "╯" + reset + "\r\n")
-	s.drawn += 2
+	if s.cur > s.bot {
+		return
+	}
+	s.at(s.cur, 3)
+	w(colour + gBL + strings.Repeat(gHZ, inner+2) + gBR + reset)
+	s.cur++
 }
 
 func stripANSI(s string) string {
@@ -135,21 +214,29 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-// menu shows a list, moves with arrows/j-k, returns the chosen index.
+// menu shows a list, moves with arrows/j-k, returns the chosen index. The
+// selected row is reverse video across the content width: readable from across a
+// room, and it needs no glyph the font lacks.
 func (s *Screen) menu(items []string, sel int) int {
-	first := s.drawn
-	top := first + 2 // screen rows used so far + the two frame lines
+	first := s.cur
 	for {
-		w(esc + fmt.Sprintf("[%d;1H", top))
 		for i, it := range items {
-			w(esc + "[K")
+			row := first + i
+			if row > s.bot {
+				break
+			}
+			s.at(row, 3)
+			line := stripANSI(it)
+			pad := s.width() - len(line) - 2
+			if pad < 0 {
+				pad = 0
+			}
 			if i == sel {
-				w("  " + accent + "▸ " + bold + it + reset + esc + "[K\r\n")
+				w(rev + bold + " " + gArr + " " + line + strings.Repeat(" ", pad) + reset)
 			} else {
-				w("   " + dim + it + reset + esc + "[K\r\n")
+				w(esc + "[K" + "   " + grey + line + reset)
 			}
 		}
-		w(esc + "[K")
 		switch k := readKey(); k {
 		case keyUp, keyCtrlP:
 			if sel > 0 {
@@ -173,26 +260,27 @@ func (s *Screen) menu(items []string, sel int) int {
 
 // input reads a line with an optional default and optional masking.
 func (s *Screen) input(label, def string, mask bool) (string, bool) {
-	w("  " + bold + label + reset + "\r\n")
-	w("  " + dim)
-	if def != "" {
-		w("[" + def + "] ")
+	if s.cur > s.bot-2 {
+		return "", false
 	}
-	w(reset + accent + "› " + reset)
-	var buf []rune
-	render := func() {
-		w(esc + "[K\r" + "  " + dim)
-		if def != "" {
-			w("[" + def + "] ")
-		}
-		w(reset + accent + "› " + reset)
-		if mask {
-			w(strings.Repeat("*", len(buf)))
+	row := s.cur
+	draw := func(buf []rune) {
+		s.at(row, 3)
+		w(esc + "[K" + white + label + reset)
+		s.at(row+1, 3)
+		w(esc + "[K" + cyan + "> " + reset)
+		if def != "" && len(buf) == 0 {
+			w(grey + "[" + def + "]" + reset)
+		} else if mask {
+			w(accent + strings.Repeat("*", len(buf)) + reset)
 		} else {
-			w(string(buf))
+			w(accent + string(buf) + reset)
 		}
+		s.at(row+1, 5+len(buf))
 	}
-	render()
+	var buf []rune
+	draw(buf)
+	s.cur = row + 3
 	for {
 		k := readKey()
 		switch {
@@ -201,19 +289,17 @@ func (s *Screen) input(label, def string, mask bool) (string, bool) {
 			if val == "" {
 				val = def
 			}
-			w(reset + "\r\n")
 			return val, true
 		case k == keyEsc || k == keyCtrlC:
-			w(reset + "\r\n")
 			return "", false
 		case k == keyBackspace || k == keyCtrlH:
 			if len(buf) > 0 {
 				buf = buf[:len(buf)-1]
-				render()
+				draw(buf)
 			}
 		case k == keyCtrlU:
 			buf = nil
-			render()
+			draw(buf)
 		case k == keyCtrlW:
 			for len(buf) > 0 && buf[len(buf)-1] == ' ' {
 				buf = buf[:len(buf)-1]
@@ -221,44 +307,69 @@ func (s *Screen) input(label, def string, mask bool) (string, bool) {
 			for len(buf) > 0 && buf[len(buf)-1] != ' ' {
 				buf = buf[:len(buf)-1]
 			}
-			render()
+			draw(buf)
 		case k > 0 && k < 0x110000:
-			if r := rune(k); r >= 32 {
+			if r := rune(k); r >= 32 && r < 127 {
 				buf = append(buf, r)
-				render()
+				draw(buf)
 			}
 		}
 	}
 }
 
-// progress is a labelled bar updated in place.
+// progress draws a labelled bar in place. The fill is CP437's solid block over
+// its light shade, which is what a text-mode installer has always used.
 func (s *Screen) progress(label string, pct int) {
-	width := s.width() - 8
-	if width < 20 {
-		width = 20
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	width := s.width() - 32
+	if width < 10 {
+		width = 10
 	}
 	fill := pct * width / 100
-	w(esc + "[K" + "  " + fmt.Sprintf("%-22s", label) + accent + strings.Repeat("█", fill) + dim + strings.Repeat("░", width-fill) + reset + fmt.Sprintf(" %3d%%", pct) + "\r\n")
+	s.at(s.bot, 3)
+	w(esc + "[K" + white + fmt.Sprintf("%-20s", label) + reset +
+		accent + strings.Repeat(gBlk, fill) + grey + strings.Repeat(gShd, width-fill) +
+		reset + fmt.Sprintf(" %3d%%", pct))
 }
 
 // step prints a one-line log entry that stays on screen.
 func (s *Screen) step(ok bool, msg string) {
-	mark := green + "  ✓" + reset
-	if !ok {
-		mark = red + "  ✗" + reset
+	if s.cur > s.bot {
+		return
 	}
-	w(mark + " " + msg + reset + "\r\n")
-	s.drawn++
+	mark := green + "  " + gOK + " "
+	if !ok {
+		mark = red + "  " + gBad + " "
+	}
+	s.at(s.cur, 1)
+	w(esc + "[K" + mark + reset + " " + msg + reset)
+	s.cur++
 	s.logLines = append(s.logLines, msg)
 }
 
 func (s *Screen) wait(msg string) {
-	w("\r\n  " + dim + msg + reset)
+	if s.cur > s.bot-1 {
+		return
+	}
+	s.at(s.cur+1, 3)
+	w(grey + msg + reset)
 	readKey()
 }
 
 func (s *Screen) close() {
 	w(esc + "[?25h" + esc + "[2J" + esc + "[H")
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // --- key decoding -----------------------------------------------------------
@@ -273,14 +384,14 @@ const (
 	keyDelete
 	keyPgUp
 	keyPgDn
-	keyEnter = '\r'
-	keyEsc   = 0x1b
-	keyCtrlC = 0x03
-	keyCtrlH = 0x08
-	keyCtrlP = 0x10
-	keyCtrlN = 0x0e
-	keyCtrlU = 0x15
-	keyCtrlW = 0x17
+	keyEnter     = '\r'
+	keyEsc       = 0x1b
+	keyCtrlC     = 0x03
+	keyCtrlH     = 0x08
+	keyCtrlP     = 0x10
+	keyCtrlN     = 0x0e
+	keyCtrlU     = 0x15
+	keyCtrlW     = 0x17
 	keyBackspace = 0x7f
 )
 
@@ -326,10 +437,14 @@ func readKey() int {
 	if c < 0 {
 		return keyEsc
 	}
+	if c == 0x0a {
+		// A boot console can hand over LF where a terminal sends CR; treat both
+		// as Enter, otherwise a menu driven from the VGA console ignores it.
+		return keyEnter
+	}
 	if c != 0x1b {
 		return c
 	}
-	// escape: could be a bare Esc, or CSI / SS3 sequence
 	c2 := readByte()
 	if c2 < 0 {
 		return keyEsc
@@ -356,7 +471,6 @@ func readKey() int {
 	case 'F':
 		return keyEnd
 	case '1', '2', '3', '4', '5', '6', '7', '8':
-		// xterm sends ESC [ 1 ~ for Home, 3~ Delete, 4~ End, 5~ PgUp, 6~ PgDn
 		c4 := readByte()
 		if c4 != '~' {
 			return keyEsc
@@ -365,7 +479,7 @@ func readKey() int {
 		case '1', '7':
 			return keyHome
 		case '2':
-			return keyEsc // Insert: ignore
+			return keyEsc
 		case '3':
 			return keyDelete
 		case '4', '8':

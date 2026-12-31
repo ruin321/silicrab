@@ -84,12 +84,12 @@ func interactive(cfg installConfig) int {
 		"and drops in GRUB.")
 	s.blank()
 	s.box([]string{
-		dim + "rootfs  " + reset + filepath.Base(cfg.Rootfs),
-		dim + "kernel  " + reset + filepath.Base(cfg.Kernel),
-		dim + "boot    " + reset + "GRUB (shipped in this image)",
-	}, dim)
+		grey + "rootfs  " + reset + filepath.Base(cfg.Rootfs),
+		grey + "kernel  " + reset + filepath.Base(cfg.Kernel),
+		grey + "boot    " + reset + "GRUB (shipped in this image)",
+	}, grey)
 	s.blank()
-	s.body(dim + "Enter 继续   Esc 退出" + reset)
+	s.body(grey + "Enter  continue    Esc  quit" + reset)
 	switch readKey() {
 	case keyEsc:
 		return 1
@@ -97,30 +97,30 @@ func interactive(cfg installConfig) int {
 
 	for {
 		s.clearBody()
-		s.frame("安装目标", "step 1/4", "")
-		s.body("把系统装到哪里？")
+		s.frame("Install target", "step 1/4", "")
+		s.body("Where should the system go?")
 		s.blank()
 		s.menuStart()
 		pick := s.menu([]string{
-			"磁盘  —  整盘安装，写入 MBR + GRUB，装完可直接启动",
-			"容器  —  解包成 Droidspaces 用的 rootfs 目录",
-			"退出",
+			"Disk       whole disk: MBR + GRUB, boots when done",
+			"Container  unpack a rootfs directory for Droidspaces",
+			"Quit",
 		}, 0)
 		switch pick {
 		case 0:
 			if code := diskFlow(s, cfg); code != -2 {
 				if code == 0 {
 					s.clearBody()
-					s.frame("安装完成", "done", "")
-					s.body("%s安装完成。%s", green, reset)
+					s.frame("Install complete", "done", "")
+					s.body("%sInstall complete。%s", green, reset)
 					s.blank()
 					for _, l := range s.logLines {
 						s.body("%s✓%s %s", green, reset, l)
 					}
 					s.blank()
-					s.body("取出安装介质并重启，系统会从硬盘启动。")
+					s.body("Remove the medium and reboot: it will boot from the disk.")
 					s.blank()
-					s.body(dim + "Enter 关机" + reset)
+					s.body(grey + "Enter  power off" + reset)
 					readKey()
 					powerOff()
 					return 0
@@ -131,15 +131,15 @@ func interactive(cfg installConfig) int {
 			if code := containerFlow(s, cfg); code != -2 {
 				if code == 0 {
 					s.clearBody()
-					s.frame("安装完成", "done", "")
-					s.body("%srootfs 已就绪。%s", green, reset)
+					s.frame("Install complete", "done", "")
+					s.body("%sThe rootfs is ready.%s", green, reset)
 					s.blank()
 					for _, l := range s.logLines {
 						s.body("%s✓%s %s", green, reset, l)
 					}
 					s.blank()
 					s.powerOffHint()
-					s.body(dim + "Enter 关机" + reset)
+					s.body(grey + "Enter  power off" + reset)
 					readKey()
 					powerOff()
 					return 0
@@ -176,13 +176,7 @@ func (s *Screen) wrap(text string) {
 	}
 }
 
-func (s *Screen) clearBody() {
-	// Move to the first body row and wipe everything below it.
-	s.bodyStart = s.drawn + 3
-	_ = s.bodyStart
-	w("\x1b[3;1H\x1b[J")
-	s.drawn = 0
-}
+func (s *Screen) clearBody() {}
 
 func (s *Screen) menuStart() { s.blank() }
 
@@ -192,12 +186,12 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	disks := listDisks()
 	if len(disks) == 0 {
 		s.clearBody()
-		s.frame("没有找到磁盘", "step 2/4", "")
-		s.body("%s未检测到可用磁盘。%s", red, reset)
+		s.frame("No disk found", "step 2/4", "")
+		s.body("%sNo usable disk was detected.%s", red, reset)
 		s.blank()
-		s.body("如果是虚拟机，请确认已挂载一块硬盘；如果是真机，确认 SATA/NVMe 控制器已加载。")
+		s.body("In a VM, check that a disk is attached; on real hardware, check the SATA/NVMe controller.")
 		s.blank()
-		s.body(dim + "Enter 返回" + reset)
+		s.body(grey + "Enter  back" + reset)
 		readKey()
 		return -2
 	}
@@ -206,18 +200,18 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	for _, d := range disks {
 		model := d.Model
 		if model == "" {
-			model = "磁盘"
+			model = "disk"
 		}
 		if d.Removable {
-			model += " (可移动)"
+			model += " (removable)"
 		}
 		items = append(items, fmt.Sprintf("%-12s %8s  %s", d.Dev, humanSize(d.Size), model))
 	}
-	items = append(items, dim+"返回")
+	items = append(items, grey+"Back")
 
 	s.clearBody()
-	s.frame("选择磁盘", "step 2/4", "")
-	s.body("整盘将被格式化，盘上数据全部丢失。")
+	s.frame("Select a disk", "step 2/4", "")
+	s.body("The whole disk will be formatted. Everything on it is lost.")
 	s.blank()
 	idx := s.menu(items, 0)
 	if idx < 0 || idx == len(disks) {
@@ -226,62 +220,62 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	d := disks[idx]
 
 	s.clearBody()
-	s.frame("确认", "step 2/4", "")
-	s.body("%s即将擦除 %s（%s）%s", red, d.Dev, humanSize(d.Size), reset)
+	s.frame("Confirm", "step 2/4", "")
+	s.body("%sAbout to erase %s(%s)%s", red, d.Dev, humanSize(d.Size), reset)
 	s.blank()
 	if has, detail := readMBR(d.Dev); has {
-		s.body("%s该盘已有分区表：%s", red, reset)
+		s.body("%sThe disk already carries a partition table:%s", red, reset)
 		for _, l := range strings.Split(detail, "\n") {
 			s.body("  %s", l)
 		}
 		s.blank()
 	} else {
-		s.body(dim + "该盘当前没有可识别的分区表。" + reset)
+		s.body(grey + "This disk has no recognisable partition table." + reset)
 	}
-	s.body("确认继续？")
+	s.body("Continue?")
 	s.blank()
 	s.menuStart()
-	if s.menu([]string{"取消", "擦除并安装"}, 0) != 1 {
+	if s.menu([]string{"Cancel", "Erase and install"}, 0) != 1 {
 		return -2
 	}
 
 	s.clearBody()
-	s.frame("系统设置", "step 3/4", "")
-	host, _ := s.input("主机名", *flagHostname, false)
-	pass, _ := s.input("root 密码（留空 = 空密码）", "", true)
+	s.frame("System settings", "step 3/4", "")
+	host, _ := s.input("Hostname", *flagHostname, false)
+	pass, _ := s.input("root password (empty = no password)", "", true)
 
 	s.clearBody()
-	s.frame("摘要", "step 4/4", "")
-	s.body("目标磁盘   %s%s  %s", bold, d.Dev, humanSize(d.Size))
-	s.body("分区       %s1  从扇区 %d 到末尾，类型 0x83", d.Dev, partStartLBA)
-	s.body("文件系统   ext2（Silicrab mkfs.ext2，块 4096）")
-	s.body("引导       GRUB（来自本安装介质）")
-	s.body("主机名     %s", host)
+	s.frame("Summary", "step 4/4", "")
+	s.body("Target disk    %s%s  %s", bold, d.Dev, humanSize(d.Size))
+	s.body("Partition    %s1, from sector %d to the end, type 0x83", d.Dev, partStartLBA)
+	s.body("Filesystem   ext2 (Silicrab mkfs.ext2, 4096-byte blocks)")
+	s.body("Bootloader   GRUB, from this medium")
+	s.body("Hostname     %s", host)
 	if pass == "" {
-		s.body("root 密码  空（登录不需密码）")
+		s.body("root password  empty, login needs none")
 	} else {
-		s.body("root 密码  %s", strings.Repeat("*", len(pass)))
+		s.body("root password  %s", strings.Repeat("*", len(pass)))
 	}
 	s.blank()
-	s.body("%s点『开始安装』后不可撤销。%s", red, reset)
+	s.body("%sNothing can be undone once the install starts.%s", red, reset)
 	s.blank()
 	s.menuStart()
-	if s.menu([]string{"返回", "开始安装"}, 0) != 1 {
+	if s.menu([]string{"Back", "Start install"}, 0) != 1 {
 		return -2
 	}
 
 	cfg.Hostname, cfg.RootPass = host, pass
 
 	s.clearBody()
-	s.frame("正在安装", "step 4/4", "")
-	s.body("目标 %s，请稍候……", d.Dev)
+	s.frame("Installing", "step 4/4", "")
+	s.body("Target %s, please wait...", d.Dev)
 	s.blank()
 
 	if err := installToDisk(d.Dev, cfg, func(ok bool, msg string) { s.step(ok, msg) }); err != nil {
 		s.blank()
-		s.body("%s安装失败：%v%s", red, err, reset)
+		s.body("%sInstall failed: %v%s", red, err, reset)
 		s.blank()
-		s.body(dim + "Enter 返回" + reset)
+		s.body(grey + "Enter  back" + reset)
 		readKey()
 		return -2
 	}
@@ -454,25 +448,25 @@ func refreshPartitions(dev string) {
 
 func containerFlow(s *Screen, cfg installConfig) int {
 	s.clearBody()
-	s.frame("容器安装", "step 2/4", "")
-	s.body("解包成一个可直接交给 Droidspaces 的 rootfs 目录。")
+	s.frame("Container install", "step 2/4", "")
+	s.body("Unpack a rootfs directory you can hand straight to Droidspaces.")
 	s.blank()
-	dir, ok := s.input("目标目录", "/root/silicrab-rootfs", false)
+	dir, ok := s.input("Target directory", "/root/silicrab-rootfs", false)
 	if !ok {
 		return -2
 	}
-	host, _ := s.input("主机名", *flagHostname, false)
+	host, _ := s.input("Hostname", *flagHostname, false)
 	cfg.Hostname = host
 
 	s.clearBody()
-	s.frame("正在安装", "step 3/4", "")
-	s.body("目标 %s", dir)
+	s.frame("Installing", "step 3/4", "")
+	s.body("Target %s", dir)
 	s.blank()
 	if err := installToContainer(dir, cfg, func(ok bool, msg string) { s.step(ok, msg) }); err != nil {
 		s.blank()
-		s.body("%s安装失败：%v%s", red, err, reset)
+		s.body("%sInstall failed: %v%s", red, err, reset)
 		s.blank()
-		s.body(dim + "Enter 返回" + reset)
+		s.body(grey + "Enter  back" + reset)
 		readKey()
 		return -2
 	}
