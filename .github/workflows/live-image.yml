@@ -77,38 +77,40 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-x86
           truncate -s 512M disk.img
-          # pass 1: boot the live image, install unattended onto /dev/sda
+          # pass 1: boot the live image, install unattended onto /dev/sda. The
+          # installer writes to a file as well as the console: a serial console
+          # echo makes the transcript per-character, and losing a few lines in
+          # that noise must not look like losing the whole run.
           ( sleep 6
-            echo 'ls /opt/silicrab/install'
-            sleep 1
-            echo 'silicrab-install --auto /dev/sda --hostname silicon --yes'
-            sleep 45
+            echo 'ls -l /opt/silicrab/install'
+            echo 'silicrab-install --auto /dev/sda --hostname silicon --yes > /tmp/inst.log 2>&1; echo INSTALL_RC=$?'
+            sleep 70
+            echo 'cat /tmp/inst.log'
+            sleep 3
             echo 'echo INSTALL_PASS_DONE'
-            sleep 1
-            echo 'poweroff -f'
             sleep 2
-          ) | timeout 240 qemu-system-x86_64 \
+          ) | timeout 220 qemu-system-x86_64 \
               -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
               -append "console=ttyS0 quiet" -m 512M -smp 2 -nographic -no-reboot \
               -drive file=disk.img,format=raw,if=ide | tee install.log || true
-          grep -q 'INSTALL_PASS_DONE' install.log
-          grep -q 'install finished: /dev/sda' install.log
-          grep -q 'rootfs unpacked' install.log
-          for want in 'partition table written' 'GRUB core.img written' 'formatted /dev/sda1 as ext2' 'flushed and unmounted'; do
-            grep -q "$want" install.log || { echo "missing: $want"; tail -40 install.log; exit 1; }
+          grep -q 'INSTALL_RC=0' install.log || { echo 'the installer failed'; sed -n '/INSTALL_RC/,$p' install.log | head -40; exit 1; }
+          for want in 'partition table written' 'GRUB core.img written' 'formatted /dev/sda1 as ext2' 'rootfs unpacked' 'flushed and unmounted' 'install finished: /dev/sda'; do
+            grep -q "$want" install.log || { echo "missing: $want"; cat /tmp/inst.log 2>/dev/null; tail -60 install.log; exit 1; }
           done
-          # pass 2: no -kernel, no -initrd: the disk has to boot on its own
-          ( sleep 30
+          # pass 2: no -kernel, no -initrd: the disk has to boot on its own,
+          # which is the only proof that the partition table, the ext2 layout,
+          # the kernel copy and GRUB's two stages are all in the right places.
+          ( sleep 40
             echo 'echo BOOT_FROM_DISK_OK'
-            sleep 2
+            sleep 3
             echo 'cat /etc/hostname'
-            sleep 2
+            sleep 3
             echo 'ls /'
-            sleep 2
-          ) | timeout 240 qemu-system-x86_64 \
+            sleep 3
+          ) | timeout 220 qemu-system-x86_64 \
               -drive file=disk.img,format=raw,if=ide -m 512M -smp 2 -nographic -no-reboot \
               | tee diskboot.log || true
-          grep -q 'BOOT_FROM_DISK_OK' diskboot.log || { echo 'the installed disk did not boot'; tail -60 diskboot.log; exit 1; }
+          grep -q 'BOOT_FROM_DISK_OK' diskboot.log || { echo 'the installed disk did not boot'; tail -80 diskboot.log; exit 1; }
           grep -q 'silicon' diskboot.log
 
       - name: build bootable ISO (GRUB, BIOS + UEFI)
