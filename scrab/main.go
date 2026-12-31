@@ -514,7 +514,23 @@ func cmdInstall(cfg *Config, targets []string, opts installOpts) error {
 		return err
 	}
 	info("transaction finished: %d package(s)", len(plan.Entries))
+	if !rootHasLibc(cfg) {
+		// Do not let "transaction finished" read as "you have working programs":
+		// the warnings above already named the loaders that are missing, this
+		// line explains why they are missing at all.
+		fmt.Printf("note: this rootfs has no C library, so foreign ELF binaries were installed but cannot run yet\n")
+	}
 	return nil
+}
+
+// rootHasLibc reports whether the target root has a dynamic loader at all.
+func rootHasLibc(cfg *Config) bool {
+	for _, pat := range []string{"lib/ld-linux*.so*", "lib/ld-musl-*.so*", "lib64/ld-linux*.so*", "lib/libc.so.6", "usr/lib/libc.so.6"} {
+		if m, _ := filepath.Glob(cfg.Path(pat)); len(m) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func cmdUpgrade(cfg *Config, checkOnly bool) error {

@@ -151,6 +151,16 @@ func readLineRaw(in io.Reader, raw bool) (line string, eof bool, ok bool) {
 	}
 }
 
+// endsWithContinuation reports whether a line ends with an odd number of
+// backslashes, which asks for the next line to be joined onto it.
+func endsWithContinuation(line string) bool {
+	n := 0
+	for i := len(line) - 1; i >= 0 && line[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
+}
+
 // storeReadFields splits line on $IFS and assigns the names. The last name keeps
 // whatever is left over, separators included.
 func storeReadFields(names []string, line string) bool {
@@ -280,6 +290,25 @@ func (sh *shell) repl() {
 		if err != nil && line == "" {
 			fmt.Println()
 			return
+		}
+		// A trailing backslash continues the command on the next line, the same
+		// way a script does (readLineRaw handles that there). Without this a
+		// command pasted from a README - `scrab repo add ... \
+		//   --type deb ...` - runs truncated and the continuation line is taken
+		// for a command of its own.
+		for endsWithContinuation(line) {
+			e2 := newEditor(t, "> ")
+			e2.hist = hist
+			e2.hidx = len(hist)
+			next, c2, err2 := e2.readLine()
+			if c2 == -1 {
+				line = ""
+				break
+			}
+			line = line[:len(line)-1] + next
+			if err2 != nil && next == "" {
+				break
+			}
 		}
 		if strings.TrimSpace(line) != "" {
 			hist = appendHistory(hist, line)

@@ -116,11 +116,20 @@ func confirm(noconfirm bool, format string, a ...any) bool {
 	fmt.Printf(format+" [Y/n] ", a...)
 	r := bufio.NewReader(os.Stdin)
 	line, err := r.ReadString('\n')
-	if err != nil {
+	if err != nil && line == "" {
+		// An answer that never arrived is not the same thing as "no": saying so
+		// turns ":: aborted" from a mystery into a diagnosis (a shell that
+		// swallowed the line, a closed stdin, a piped run).
+		fmt.Fprintf(os.Stderr, "scrab: no answer on stdin (%v), treating it as no\n", err)
 		return false
 	}
 	line = strings.ToLower(strings.TrimSpace(line))
-	return line == "" || line == "y" || line == "yes"
+	switch line {
+	case "", "y", "yes", "ok", "i", "install":
+		return true
+	}
+	fmt.Printf("scrab: treating %q as no\n", line)
+	return false
 }
 
 // ---- hooks ----
