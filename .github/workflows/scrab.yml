@@ -31,8 +31,7 @@ jobs:
         run: sudo -E ./tests/e2e-foreign.sh
       - name: build the userland shell
         working-directory: userland
-        run: |
-          CGO_ENABLED=0 GOARCH=amd64 GOTOOLCHAIN=local go build -trimpath -o ../bin/sx-linux-amd64 . ||           CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o ../bin/sx-linux-amd64 .
+        run: CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o ../bin/sx-linux-amd64 .
       - name: e2e -- userland applets
         run: ./tests/e2e-userland.sh
       - name: e2e -- interactive line editor

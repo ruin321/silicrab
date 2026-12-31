@@ -66,7 +66,9 @@ check "2>&1" "1" "$sx" sh -c 'ls /nope 2>&1 | wc -l'
 check "pipe builtin" "1" "$sx" sh -c 'set | grep -c "^PATH="'
 check "eval" "5" "$sx" sh -c 'c="echo 5"; eval "$c"'
 check "local-var-in-script" "v=9" "$sx" sh -c 'v=9; echo "v=$v"'
-check "no busybox" "" "$sx" sh -c 'ls /bin/busybox 2>/dev/null'
+# the question is whether *our* toybox has a busybox applet, not whether the
+# machine running the test happens to have one installed (CI images do)
+check "no busybox applet" "" env SX="$sx" sh -c '"$SX" --applets | grep -w busybox' 
 
 echo
 [ $fail -eq 0 ] && echo "userland: all checks passed" || { echo "userland: FAILURES"; exit 1; }
