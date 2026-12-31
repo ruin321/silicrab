@@ -23,7 +23,7 @@ check() { # name expected command...
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-if [ "$("$sx" --applets | wc -w)" = 57 ]; then echo "ok   applet count"; else echo "FAIL applet count"; fail=1; fi
+if [ "$("$sx" --applets | wc -w)" = 59 ]; then echo "ok   applet count"; else echo "FAIL applet count"; fail=1; fi
 check "echo+arith-free" "a b" "$sx" echo a b
 check "pipe" "3" "$sx" sh -c 'printf "a\nb\nc\n" | wc -l'
 check "redir" "hi" "$sx" sh -c 'echo hi > '"$tmp"'/f; cat '"$tmp"'/f'
@@ -66,6 +66,22 @@ check "2>&1" "1" "$sx" sh -c 'ls /nope 2>&1 | wc -l'
 check "pipe builtin" "1" "$sx" sh -c 'set | grep -c "^PATH="'
 check "eval" "5" "$sx" sh -c 'c="echo 5"; eval "$c"'
 check "local-var-in-script" "v=9" "$sx" sh -c 'v=9; echo "v=$v"'
+# mkfs.ext2: the installer formats with this, so it has to produce a filesystem
+# that e2fsprogs itself accepts. e2fsck is the referee; skip when it is absent.
+if command -v e2fsck >/dev/null 2>&1 && command -v dumpe2fs >/dev/null 2>&1; then
+    img="$tmp/fs.img"
+    truncate -s 64M "$img"
+    "$sx" mkfs.ext2 -q -L e2test "$img" || fail=1
+    errs=$(e2fsck -fn "$img" 2>&1 | grep -c 'Fix?\|conflict\|corrupt\|invalid\|WARNING' || true)
+    if [ "$errs" = 0 ]; then echo "ok   mkfs.ext2 image passes e2fsck"; else echo "FAIL mkfs.ext2 image has $errs complaints"; fail=1; fi
+    label=$(dumpe2fs -h "$img" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p')
+    if [ "$label" = "e2test" ]; then echo "ok   mkfs.ext2 label"; else echo "FAIL mkfs.ext2 label ($label)"; fail=1; fi
+    # refuse to clobber an existing filesystem without -F
+    if "$sx" mkfs.ext2 -q "$img" >/dev/null 2>&1; then echo "FAIL mkfs.ext2 overwrote an existing fs"; fail=1; else echo "ok   mkfs.ext2 refuses to overwrite"; fi
+else
+    echo "skip mkfs.ext2 checks (no e2fsprogs)"
+fi
+
 # the question is whether *our* toybox has a busybox applet, not whether the
 # machine running the test happens to have one installed (CI images do)
 check "no busybox applet" "" env SX="$sx" sh -c '"$SX" --applets | grep -w busybox' 

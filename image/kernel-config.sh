@@ -37,6 +37,25 @@ scripts/config --enable ELF_CORE
 scripts/config --enable PROC_SYSCTL
 scripts/config --enable MODULES 2>/dev/null || true
 scripts/config --disable MODULES
+# The live image does not need storage, but an *installed* system boots this
+# same kernel straight off a disk, so the disk stack has to be built in:
+# PCI + libata (QEMU's PIIX IDE, real SATA), virtio-blk, SCSI mid-layer, the
+# DOS partition parser and ext2 (we format with our own mkfs.ext2).
+scripts/config --enable BLOCK
+scripts/config --enable PCI
+scripts/config --enable PCI_MSI
+scripts/config --enable SCSI
+scripts/config --enable BLK_DEV_SD
+scripts/config --enable ATA
+scripts/config --enable ATA_PIIX
+scripts/config --enable ATA_GENERIC
+scripts/config --enable SATA_AHCI
+scripts/config --enable VIRTIO
+scripts/config --enable VIRTIO_PCI
+scripts/config --enable VIRTIO_BLK
+scripts/config --enable EXT2_FS
+scripts/config --enable MSDOS_PARTITION
+scripts/config --enable ISO9660_FS
 scripts/config --enable KALLSYMS
 scripts/config --enable JUMP_LABEL
 scripts/config --enable CRC32 2>/dev/null || true

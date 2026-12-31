@@ -73,6 +73,8 @@ func init() {
 	"poweroff": cmdPoweroff,
 	"reboot":   cmdReboot,
 	"halt":     cmdHalt,
+	"mkfs.ext2": cmdMkfsExt2,
+	"mke2fs":    cmdMkfsExt2,
 	}
 }
 

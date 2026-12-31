@@ -60,6 +60,27 @@ done
 cp "$work"/repo/*.scb "$stage/opt/silicrab/repo/"
 "$root/bin/scrab" --root "$stage" mkrepo "$stage/opt/silicrab/repo" --name official >/dev/null
 
+# The installer payload: the installer talks users through an install, and it
+# needs the rootfs, the kernel and GRUB's two stages from inside the image.
+install -d "$stage/opt/silicrab/install"
+INSTALLER=${INSTALLER:-$root/bin/silicrab-install}
+if [ -x "$INSTALLER" ]; then
+    install -m755 "$INSTALLER" "$stage/sbin/silicrab-install"
+    ln -sf silicrab-install "$stage/sbin/install"
+    ln -sf ../sbin/silicrab-install "$stage/bin/install"
+else
+    echo "warning: no $INSTALLER, the image will not offer an installation" >&2
+fi
+if [ -f "$out/silicrab-rootfs-0.1-x86_64.tar.xz" ]; then
+    install -m644 "$out/silicrab-rootfs-0.1-x86_64.tar.xz" "$stage/opt/silicrab/install/rootfs.tar.xz"
+else
+    echo "warning: no rootfs tarball in $out, installation will be refused" >&2
+fi
+[ -f "$out/bzImage" ] && install -m644 "$out/bzImage" "$stage/opt/silicrab/install/bzImage"
+for f in boot.img core.img; do
+    [ -f "$out/$f" ] && install -m644 "$out/$f" "$stage/opt/silicrab/install/$f"
+done
+
 [ -f "$root/assets/logo/sic-256.png" ] && install -m644 "$root/assets/logo/sic-256.png" "$stage/usr/share/silicrab/logo.png"
 
 mkdir -p "$out"

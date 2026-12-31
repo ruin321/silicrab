@@ -27,7 +27,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev
+            cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev \
+            grub-pc-bin grub-common
 
       - name: build scrab (static)
         working-directory: scrab
@@ -60,13 +61,60 @@ jobs:
           cp arch/x86/boot/bzImage "$GITHUB_WORKSPACE/image/out/bzImage"
           cp .config "$GITHUB_WORKSPACE/image/out/kernel.config"
 
+      - name: build installer
+        working-directory: installer
+        run: |
+          CGO_ENABLED=0 GOARCH=amd64 go build -mod=vendor -trimpath -ldflags '-s -w' -o ../bin/silicrab-install .
+          ls -l ../bin/silicrab-install
+
+      - name: build GRUB disk payload (boot.img + core.img)
+        run: ./image/build-bootpayload.sh image/out
+
       - name: build initramfs
         run: ./image/build-image.sh image/out
+
+      - name: install to a disk and boot from it
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          truncate -s 512M disk.img
+          # pass 1: boot the live image, install unattended onto /dev/sda
+          ( sleep 6
+            echo 'ls /opt/silicrab/install'
+            sleep 1
+            echo 'silicrab-install --auto /dev/sda --hostname silicon --yes'
+            sleep 45
+            echo 'echo INSTALL_PASS_DONE'
+            sleep 1
+            echo 'poweroff -f'
+            sleep 2
+          ) | timeout 240 qemu-system-x86_64 \
+              -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
+              -append "console=ttyS0 quiet" -m 512M -smp 2 -nographic -no-reboot \
+              -drive file=disk.img,format=raw,if=ide | tee install.log || true
+          grep -q 'INSTALL_PASS_DONE' install.log
+          grep -q 'install finished: /dev/sda' install.log
+          grep -q 'rootfs unpacked' install.log
+          for want in 'partition table written' 'GRUB core.img written' 'formatted /dev/sda1 as ext2' 'flushed and unmounted'; do
+            grep -q "$want" install.log || { echo "missing: $want"; tail -40 install.log; exit 1; }
+          done
+          # pass 2: no -kernel, no -initrd: the disk has to boot on its own
+          ( sleep 30
+            echo 'echo BOOT_FROM_DISK_OK'
+            sleep 2
+            echo 'cat /etc/hostname'
+            sleep 2
+            echo 'ls /'
+            sleep 2
+          ) | timeout 240 qemu-system-x86_64 \
+              -drive file=disk.img,format=raw,if=ide -m 512M -smp 2 -nographic -no-reboot \
+              | tee diskboot.log || true
+          grep -q 'BOOT_FROM_DISK_OK' diskboot.log || { echo 'the installed disk did not boot'; tail -60 diskboot.log; exit 1; }
+          grep -q 'silicon' diskboot.log
 
       - name: build bootable ISO (GRUB, BIOS + UEFI)
         run: |
           sudo apt-get install -y --no-install-recommends \
-            grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
+            grub-efi-amd64-bin xorriso mtools
           ./image/build-iso.sh image/out
 
       - name: boot smoke test (QEMU, serial)
@@ -117,9 +165,14 @@ jobs:
             image/out/silicrab-initramfs.cpio.gz
             image/out/silicrab-live-*.iso
             image/out/silicrab-rootfs-*.tar.xz
+            image/out/boot.img
+            image/out/core.img
             bin/sx-linux-amd64
             bin/sx-linux-arm64
+            bin/silicrab-install
             boot.log
+            install.log
+            diskboot.log
 
       - name: publish release
         # a manual run refreshes the current release too, so the assets on the
@@ -139,8 +192,13 @@ jobs:
             image/out/silicrab-rootfs-*.tar.xz
             bin/sx-linux-amd64
             bin/sx-linux-arm64
+            bin/silicrab-install
+            image/out/silicrab-live-*.iso
           body: |
-            Silicrab Linux live image (SiC).
+            Silicrab Linux live image (SiC) with the guided installer.
+
+            Boot the ISO, run `install`, and it will partition the disk, format
+            ext2 with Silicrab's own mkfs, unpack this rootfs and install GRUB.
 
             Boot it with:
             ```
