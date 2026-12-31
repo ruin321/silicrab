@@ -100,34 +100,22 @@ func mountAll() {
 	}
 	for _, m := range list {
 		os.MkdirAll(m.dir, 0755)
+		if mountedAt(m.dir) {
+			continue // the runtime already provided it (droidspaces mounts /proc, /sys, /run, /tmp)
+		}
 		if err := syscall.Mount(m.dev, m.dir, m.fstype, 0, m.opts); err != nil {
 			say(fmt.Sprintf("silicrab init: mount %s: %v", m.dir, err))
 		}
 	}
 	ensureDevNodes()
-	// a pty needs both halves: devpts mounted with a usable ptmxmode, and
-	// /dev/ptmx pointing at it. Droidspaces' `enter` allocates a pty inside the
-	// container, so without this it dies with "openpty failed".
-	os.MkdirAll("/dev/pts", 0755)
-	if err := syscall.Mount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=0620,ptmxmode=0666"); err != nil && err != syscall.EBUSY {
-		say(fmt.Sprintf("silicrab init: mount /dev/pts: %v", err))
-	}
-	ensurePtmx()
-	if err := ptyUsable(); err != nil {
-		// a devpts someone mounted before us can carry a ptmx we cannot use
-		// (ptmxmode 0000). devpts instances stack, so put a usable one on top.
-		say(fmt.Sprintf("silicrab init: /dev/ptmx not usable (%v), restacking devpts", err))
-		if e := syscall.Mount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=0620,ptmxmode=0666"); e != nil {
-			say(fmt.Sprintf("silicrab init: mount /dev/pts (retry): %v", e))
-		}
-		os.Remove("/dev/ptmx")
-		ensurePtmx()
-	}
-	if err := ptyUsable(); err == nil {
-		say("silicrab init: /dev/ptmx ready, pty logins work")
-	} else {
-		say(fmt.Sprintf("silicrab init: no usable /dev/ptmx: %v (droidspaces enter will fail)", err))
-	}
+	// droidspaces already gives the container a private devpts
+	// (newinstance,ptmxmode=0666) and binds /dev/pts/ptmx onto /dev/ptmx
+	// before exec'ing us. Mounting another devpts on /dev/pts unconditionally
+	// breaks exactly that pairing: /dev/ptmx keeps the old instance while
+	// /dev/pts becomes a new one, the number ptmx hands out does not exist
+	// there, and every openpty() in the container fails with ENOENT. So probe
+	// first and only build a devpts if the one we were given does not work.
+	ensurePty()
 	os.MkdirAll("/dev/shm", 0755)
 	_ = syscall.Mount("tmpfs", "/dev/shm", "tmpfs", 0, "mode=1777")
 }
@@ -194,23 +182,64 @@ func ptyUsable() error {
 	return nil
 }
 
-func ensurePtmx() {
-	if _, err := os.Stat("/dev/ptmx"); err == nil {
+// ensurePty leaves /dev/ptmx + /dev/pts in a state where openpty() works.
+// If nothing usable is there, it mounts a private devpts instance and points
+// /dev/ptmx at that instance's ptmx (symlink, or a bind over whatever was at
+// /dev/ptmx if it cannot be unlinked).
+func ensurePty() {
+	os.MkdirAll("/dev/pts", 0755)
+	if err := ptyUsable(); err == nil {
+		say("silicrab init: /dev/ptmx ready, pty logins work")
 		return
+	} else {
+		say(fmt.Sprintf("silicrab init: /dev/ptmx not usable (%v), setting up devpts", err))
 	}
-	// the modern way: ptmx lives inside the devpts mount
-	if err := os.Symlink("pts/ptmx", "/dev/ptmx"); err == nil {
-		if _, err := os.Stat("/dev/ptmx"); err == nil {
-			return
+	if err := syscall.Mount("devpts", "/dev/pts", "devpts", 0, "newinstance,gid=5,mode=0620,ptmxmode=0666"); err != nil && err != syscall.EBUSY {
+		say(fmt.Sprintf("silicrab init: mount /dev/pts: %v", err))
+	}
+	pointPtmx()
+	if err := ptyUsable(); err == nil {
+		say("silicrab init: /dev/ptmx ready, pty logins work")
+	} else {
+		say(fmt.Sprintf("silicrab init: no usable /dev/ptmx: %v (droidspaces enter will fail)", err))
+	}
+}
+
+// pointPtmx makes /dev/ptmx name the ptmx of the devpts currently at /dev/pts.
+func pointPtmx() {
+	const target = "/dev/pts/ptmx"
+	if _, err := os.Stat(target); err != nil {
+		say(fmt.Sprintf("silicrab init: %s: %v", target, err))
+	}
+	os.Remove("/dev/ptmx")
+	if _, err := os.Lstat("/dev/ptmx"); err == nil {
+		// could not unlink it (it is a mount point): stack a bind on top
+		if e := syscall.Mount(target, "/dev/ptmx", "", syscall.MS_BIND, ""); e != nil {
+			say(fmt.Sprintf("silicrab init: bind %s -> /dev/ptmx: %v", target, e))
 		}
-		os.Remove("/dev/ptmx")
-	}
-	// fallback: a char device on whatever /dev is
-	if err := syscall.Mknod("/dev/ptmx", syscall.S_IFCHR|0666, int(mkdev(5, 2))); err != nil {
-		say(fmt.Sprintf("silicrab init: /dev/ptmx: %v", err))
 		return
 	}
-	_ = os.Chmod("/dev/ptmx", 0666)
+	if err := os.Symlink("pts/ptmx", "/dev/ptmx"); err != nil {
+		if e := syscall.Mount(target, "/dev/ptmx", "", syscall.MS_BIND, ""); e != nil {
+			say(fmt.Sprintf("silicrab init: ptmx: %v", e))
+		}
+	}
+}
+
+// mountedAt reports whether something is already mounted on dir, so init does
+// not stack a second proc/tmpfs over what the container runtime provided.
+func mountedAt(dir string) bool {
+	b, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == dir {
+			return true
+		}
+	}
+	return false
 }
 
 func mkdev(major, minor uint32) uint64 {
