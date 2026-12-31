@@ -353,7 +353,23 @@ func cmdAlternatives(cfg *Config) error {
 
 // shellCommand builds the shell invocation for a script, in a chroot when we are
 // root and the root really has a shell.
-func shellCommand(cfg *Config, script string) *exec.Cmd {
+// maintScriptArgs is what dpkg hands a maintainer script as $1. Scripts branch
+// on it (`case "$1" in configure)`) and refuse to work without it: debianutils'
+// postinst exits 1 with "postinst called with unknown argument ''" when $1 is
+// empty, which is how a correct install turns into a degraded package.
+func maintScriptArgs(name string) []string {
+	switch name {
+	case "preinst":
+		return []string{"install"}
+	case "prerm":
+		return []string{"remove"}
+	case "postrm":
+		return []string{"remove"}
+	}
+	return []string{"configure"}
+}
+
+func shellCommand(cfg *Config, script string, args ...string) *exec.Cmd {
 	root := cfg.Root
 	if root == "" {
 		root = "/"
@@ -361,9 +377,12 @@ func shellCommand(cfg *Config, script string) *exec.Cmd {
 	root = filepath.Clean(root)
 	if root != "/" {
 		rel := strings.TrimPrefix(script, root)
-		return exec.Command("chroot", root, "/bin/sh", "-c", "cd / && "+rel)
+		argv := []string{"chroot", root, "/bin/sh", "-c", `cd / && exec "` + rel + `" "$@"`, "-"}
+		argv = append(argv, args...)
+		return exec.Command(argv[0], argv[1:]...)
 	}
 	cmd := exec.Command("/bin/sh", "-e", script)
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = root
 	return cmd
 }
@@ -522,7 +541,7 @@ func runForeignScripts(cfg *Config, pkg, stage string) (ran bool, err error) {
 	}
 	for _, name := range todo {
 		script := filepath.Join(dir, name)
-		cmd := shellCommand(cfg, script)
+		cmd := shellCommand(cfg, script, maintScriptArgs(maintScriptName(name))...)
 		cmd.Env = append(os.Environ(),
 			"SCRAB_ROOT="+root,
 			"SCRAB_PKG="+pkg,

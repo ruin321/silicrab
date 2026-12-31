@@ -338,7 +338,11 @@ func cmdRepo(cfg *Config, g globalOpts, pos []string) error {
 		if r.IsDeb() {
 			info("deb archive: suite=%s component=%s", r.Suite, r.Component)
 			if r.Keyring == "" {
-				warn("no keyring set; add keyring = \"...\" in the [[repo]] block or scrab will refuse to trust unsigned metadata")
+				if cfg.RequireSignature {
+					warn("no keyring set; sync will refuse this source (require_signature = true): add keyring = \"...\" in the [[repo]] block, or set require_signature = false")
+				} else {
+					warn("no keyring set; require_signature = false, so metadata and packages are fetched without a signature check")
+				}
 			}
 		}
 		info("next: scrab sync")

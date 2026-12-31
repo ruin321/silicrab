@@ -579,8 +579,15 @@ func debToSCB(cfg *Config, pkg *Package, debPath string) (string, error) {
 		return "", fmt.Errorf("%s: repacking failed: %w", meta.Name, err)
 	}
 	if len(set.originals) > 0 {
-		warn("%s: %d maintainer script(s) kept but not run (scripts=%s); --run-foreign-scripts runs them against shims",
-			meta.Name, len(set.originals), meta.ScriptPolicy)
+		if canRunForeignScripts(cfg) {
+			// They are not run here (this is the fetch/convert step); they run
+			// at install time against the shims.
+			info("%s: %d maintainer script(s) kept as originals (scripts=%s); they run at install time against the shims",
+				meta.Name, len(set.originals), meta.ScriptPolicy)
+		} else {
+			warn("%s: %d maintainer script(s) kept but not run (scripts=%s); --run-foreign-scripts runs them against shims",
+				meta.Name, len(set.originals), meta.ScriptPolicy)
+		}
 	}
 	return out, nil
 }
@@ -833,10 +840,12 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		return nil, err
 	}
 
-	// 1. signed Release data
+	// 1. signed Release data. sigOK stays false unless gpgv actually accepted
+	// the signature, so the final summary can say which of the two happened.
 	inrel := filepath.Join(dir, "InRelease")
 	releasePath := inrel
 	haveSigned := false
+	sigOK := false
 	if err := fetchTo(base+"/dists/"+suite+"/InRelease", inrel); err == nil {
 		haveSigned = true
 	} else {
@@ -865,6 +874,7 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 			}
 			warn("%s: %v", r.Name, err)
 		} else {
+			sigOK = true
 			info("%s: Release signature OK (%s)", r.Name, filepath.Base(r.Keyring))
 		}
 	} else if haveSigned && cfg.RequireSignature && r.Keyring == "" {
@@ -947,7 +957,11 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		Arch:       arch,
 		Packages:   pkgs,
 	}
-	info("%s: %d package(s) from %s/%s/%s (verified against Release)", r.Name, len(pkgs), suite, comp, arch)
+	if sigOK {
+		info("%s: %d package(s) from %s/%s/%s (Release signature verified, Packages sha256 matches)", r.Name, len(pkgs), suite, comp, arch)
+	} else {
+		info("%s: %d package(s) from %s/%s/%s (Packages sha256 matches the Release file; Release signature not verified)", r.Name, len(pkgs), suite, comp, arch)
+	}
 	return ix, nil
 }
 

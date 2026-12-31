@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -350,6 +351,167 @@ func isAlnum(c byte) bool {
 	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// evalBrace handles ${...}: plain names, ${#name}, prefix/suffix trimming
+// (${v#pat} ${v##pat} ${v%pat} ${v%%pat}) and the default-value forms. Maintainer
+// scripts lean on these heavily: update-shells keeps a hashset in a variable and
+// trims it with ${PKG_SHELLS###}.
+func (sh *shell) evalBrace(inner string) string {
+	if inner == "" {
+		return ""
+	}
+	if inner[0] == '#' && len(inner) > 1 {
+		return strconv.Itoa(len(sh.varValue(inner[1:])))
+	}
+	name, op, word := splitBrace(inner)
+	word = strings.Trim(word, `"'`)
+	val := sh.varValue(name)
+	switch op {
+	case "":
+		return val
+	case "#":
+		return trimPrefixPat(val, word, false)
+	case "##":
+		return trimPrefixPat(val, word, true)
+	case "%":
+		return trimSuffixPat(val, word, false)
+	case "%%":
+		return trimSuffixPat(val, word, true)
+	case ":-", "-":
+		if val == "" {
+			return word
+		}
+		return val
+	case ":=", "=":
+		if val == "" {
+			os.Setenv(name, word)
+			return word
+		}
+		return val
+	case ":+", "+":
+		if val == "" {
+			return ""
+		}
+		return word
+	}
+	return val
+}
+
+func (sh *shell) varValue(name string) string {
+	if len(name) == 1 && strings.ContainsRune("@*#?$!0", rune(name[0])) {
+		return sh.specialVar(name)
+	}
+	if len(name) == 1 && name[0] >= '1' && name[0] <= '9' {
+		return sh.specialVar(name)
+	}
+	return os.Getenv(name)
+}
+
+// splitBrace cuts ${name<op><word>} into its three pieces.
+func splitBrace(inner string) (name, op, word string) {
+	i := 0
+	for i < len(inner) && (isAlnum(inner[i]) || strings.ContainsRune("@*#?$!", rune(inner[i]))) {
+		if inner[i] == '#' && i > 0 {
+			break
+		}
+		i++
+	}
+	name = inner[:i]
+	rest := inner[i:]
+	for _, cand := range []string{"##", "%%", ":-", ":=", ":+", ":?", "#", "%", "-", "=", "+", "?"} {
+		if strings.HasPrefix(rest, cand) {
+			return name, cand, rest[len(cand):]
+		}
+	}
+	return name, "", rest
+}
+
+// matchShellPat matches a shell pattern the way case and ${v#pat} mean it:
+// `*` also crosses `/`, because these patterns are not file names.
+func matchShellPat(pat, s string) bool {
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		switch c {
+		case '*':
+			b.WriteString(".*")
+		case '?':
+			b.WriteString(".")
+		case '[':
+			j := i + 1
+			if j < len(pat) && (pat[j] == '!' || pat[j] == '^') {
+				j++
+			}
+			if j < len(pat) && pat[j] == ']' {
+				j++
+			}
+			for j < len(pat) && pat[j] != ']' {
+				j++
+			}
+			if j >= len(pat) {
+				b.WriteString(`\[`)
+				continue
+			}
+			cls := pat[i : j+1]
+			if strings.HasPrefix(cls, "[!") {
+				cls = "[^" + cls[2:]
+			}
+			cls = strings.ReplaceAll(cls, `\`, `\\`)
+			b.WriteString(cls)
+			i = j
+		case '\\':
+			if i+1 < len(pat) {
+				i++
+				b.WriteString(regexp.QuoteMeta(string(pat[i])))
+			}
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return pat == s
+	}
+	return re.MatchString(s)
+}
+
+// trimPrefixPat removes the shortest (or longest) prefix matching pat.
+func trimPrefixPat(s, pat string, longest bool) string {
+	if longest {
+		for i := len(s); i >= 0; i-- {
+			if matchShellPat(pat, s[:i]) {
+				return s[i:]
+			}
+		}
+	} else {
+		for i := 0; i <= len(s); i++ {
+			if matchShellPat(pat, s[:i]) {
+				return s[i:]
+			}
+		}
+	}
+	return s
+}
+
+// trimSuffixPat removes the shortest (or longest) suffix matching pat.
+func trimSuffixPat(s, pat string, longest bool) string {
+	if longest {
+		for i := 0; i <= len(s); i++ {
+			if matchShellPat(pat, s[i:]) {
+				return s[:i]
+			}
+		}
+	} else {
+		for i := len(s); i >= 0; i-- {
+			if matchShellPat(pat, s[i:]) {
+				return s[:i]
+			}
+		}
+	}
+	return s
+}
+
 // evalExpr evaluates a `$...` expression at run time.
 func (sh *shell) evalExpr(expr string) string {
 	if expr == "" {
@@ -357,7 +519,7 @@ func (sh *shell) evalExpr(expr string) string {
 	}
 	switch {
 	case strings.HasPrefix(expr, "{"):
-		return sh.specialVar(strings.TrimSuffix(strings.TrimPrefix(expr, "{"), "}"))
+		return sh.evalBrace(strings.TrimSuffix(strings.TrimPrefix(expr, "{"), "}"))
 	case strings.HasPrefix(expr, "("):
 		return runCapture(strings.TrimSuffix(strings.TrimPrefix(expr, "("), ")"))
 	}
@@ -373,7 +535,10 @@ func (sh *shell) specialVar(name string) string {
 	case "$":
 		return strconv.Itoa(os.Getpid())
 	case "0":
-		return "sx"
+		if sh.zero != "" {
+			return sh.zero
+		}
+		return "sh"
 	case "!":
 		return ""
 	case "@", "*":
@@ -389,10 +554,22 @@ func (sh *shell) specialVar(name string) string {
 	return os.Getenv(name)
 }
 
+// ifsChars returns the bytes that split fields: $IFS, or the default when IFS
+// is not set at all. An empty IFS means "do not split", which scripts use to
+// keep a whole line in one word.
+func ifsChars() string {
+	v, ok := os.LookupEnv("IFS")
+	if !ok {
+		return " \t\n"
+	}
+	return v
+}
+
 func isIFS(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
 
 // expandParts turns a word into zero or more fields (evaluating expansions now).
 func (sh *shell) expandParts(parts []part) []string {
+	ifs := ifsChars()
 	var words []string
 	var cur strings.Builder
 	have := false
@@ -440,20 +617,27 @@ func (sh *shell) expandParts(parts []part) []string {
 		}
 		i := 0
 		for i < len(text) {
-			if isIFS(text[i]) {
-				flush()
-				for i < len(text) && isIFS(text[i]) {
-					i++
+			c := text[i]
+			if ifs != "" && strings.IndexByte(ifs, c) >= 0 {
+				if c == ' ' || c == '\t' || c == '\n' {
+					// whitespace separators collapse and do not create fields
+					flush()
+					for i < len(text) && strings.IndexByte(ifs, text[i]) >= 0 &&
+						(text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
+						i++
+					}
+					continue
 				}
+				// any other IFS byte ends the current field, empty or not
+				words = append(words, cur.String())
+				cur.Reset()
+				have = false
+				i++
 				continue
 			}
-			j := i
-			for j < len(text) && !isIFS(text[j]) {
-				j++
-			}
-			cur.WriteString(text[i:j])
+			cur.WriteByte(c)
 			have = true
-			i = j
+			i++
 		}
 	}
 	flush()

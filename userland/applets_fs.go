@@ -213,8 +213,12 @@ func cmdCp(args []string) int {
 	recursive := false
 	var rest []string
 	for _, a := range args {
-		if a == "-r" || a == "-R" || a == "-a" {
-			recursive = true
+		if strings.HasPrefix(a, "-") && len(a) > 1 && !strings.HasPrefix(a, "--") {
+			// combined flags: -r, -R, -a recurse; -p/-Z/-f/-v are accepted and
+			// have no extra meaning here (no SELinux labels to carry)
+			if strings.ContainsAny(a[1:], "rRa") {
+				recursive = true
+			}
 			continue
 		}
 		rest = append(rest, a)
@@ -283,9 +287,20 @@ func cmdMv(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: mv src... dst")
 		return 1
 	}
-	dst := args[len(args)-1]
+	var rest []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") && len(a) > 1 && !strings.HasPrefix(a, "--") {
+			continue // -Z/-f/-v/-n: nothing extra to do here
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: mv src... dst")
+		return 1
+	}
+	dst := rest[len(rest)-1]
 	code := 0
-	for _, src := range args[:len(args)-1] {
+	for _, src := range rest[:len(rest)-1] {
 		target := dst
 		if di, err := os.Stat(dst); err == nil && di.IsDir() {
 			target = filepath.Join(dst, filepath.Base(src))
@@ -437,17 +452,49 @@ func cmdLn(args []string) int {
 }
 
 func cmdChmod(args []string) int {
-	if len(args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: chmod MODE path...")
-		return 1
+	ref := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case strings.HasPrefix(a, "--reference="):
+			ref = a[len("--reference="):]
+		case a == "--reference" && i+1 < len(args):
+			ref = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-") && len(a) > 1 && !strings.ContainsAny(a[1:], "01234567rwxXstugoa+-="):
+			// -R/-v/-Z and friends: accepted, behaviour unchanged
+		default:
+			rest = append(rest, a)
+		}
 	}
-	mode, err := parseMode(args[0])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "chmod: %v\n", err)
-		return 1
+	var mode os.FileMode
+	var err error
+	if ref != "" {
+		fi, e := os.Lstat(ref)
+		if e != nil {
+			fmt.Fprintf(os.Stderr, "chmod: %v\n", e)
+			return 1
+		}
+		mode = fi.Mode().Perm()
+		if len(rest) < 1 {
+			fmt.Fprintln(os.Stderr, "usage: chmod --reference=FILE path...")
+			return 1
+		}
+	} else {
+		if len(rest) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: chmod MODE path...")
+			return 1
+		}
+		mode, err = parseMode(rest[0])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "chmod: %v\n", err)
+			return 1
+		}
+		rest = rest[1:]
 	}
 	code := 0
-	for _, p := range args[1:] {
+	for _, p := range rest {
 		if err := os.Chmod(p, mode); err != nil {
 			fmt.Fprintf(os.Stderr, "chmod: %v\n", err)
 			code = 1

@@ -24,12 +24,14 @@ type shell struct {
 	exitCode    int
 
 	args     []string
+	zero     string
 	curIn    io.Reader
 	curOut   io.Writer
 	curErr   io.Writer
 	heredocs []heredocBody
 	funcs    map[string]node
 	jobs    []*bgJob
+	traps   map[string]string
 	loop    int
 	brk     int
 	cont    int
@@ -45,7 +47,7 @@ type bgJob struct {
 }
 
 func cmdShell(args []string) int {
-	sh := &shell{funcs: map[string]node{}}
+	sh := &shell{funcs: map[string]node{}, traps: map[string]string{}}
 
 	command := ""
 	script := ""
@@ -77,13 +79,20 @@ func cmdShell(args []string) int {
 	if command != "" {
 		// `sh -c cmd name arg...`: the first word after the command is $0
 		if len(post) > 0 {
+			sh.zero = post[0]
 			sh.args = append([]string{}, post[1:]...)
 		}
-		return sh.runString(command)
+		code := sh.runString(command)
+		sh.runExitTrap()
+		return code
 	}
 	if script != "" {
+		// `sh script.sh a b`: $0 is the script, $1.. are the arguments
+		sh.zero = script
 		sh.args = post
-		return sh.runFile(script)
+		code := sh.runFile(script)
+		sh.runExitTrap()
+		return code
 	}
 	if isTTY(os.Stdin) {
 		sh.interactive = true
@@ -101,6 +110,117 @@ func isTTY(f *os.File) bool {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+// readLineRaw reads one line byte by byte, so a following read() in the same
+// script does not lose bytes behind a buffer. With raw unset a backslash at end
+// of line continues to the next line.
+func readLineRaw(in io.Reader, raw bool) (line string, eof bool, ok bool) {
+	buf := make([]byte, 1)
+	var b strings.Builder
+	for {
+		n, err := in.Read(buf)
+		if n == 0 || err != nil {
+			// end of input: the last unterminated line is still data
+			return b.String(), true, b.Len() > 0
+		}
+		c := buf[0]
+		if c == 0x0a {
+			return b.String(), false, true
+		}
+		if c == '\\' && !raw {
+			m, err2 := in.Read(buf)
+			if m == 0 || err2 != nil {
+				b.WriteByte('\\')
+				return b.String(), true, true
+			}
+			if buf[0] == 0x0a {
+				continue // backslash-newline: line continues
+			}
+			b.WriteByte(buf[0])
+			continue
+		}
+		b.WriteByte(c)
+	}
+}
+
+// storeReadFields splits line on $IFS and assigns the names. The last name keeps
+// whatever is left over, separators included.
+func storeReadFields(names []string, line string) bool {
+	if len(names) == 0 {
+		names = []string{"REPLY"}
+	}
+	ifs, set := os.LookupEnv("IFS")
+	if !set {
+		ifs = " \t\n"
+	}
+	if ifs == "" {
+		os.Setenv(names[0], line)
+		for _, n := range names[1:] {
+			os.Setenv(n, "")
+		}
+		return true
+	}
+	seps := ifs
+	var fields []string
+	var cur strings.Builder
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if strings.IndexByte(seps, c) >= 0 {
+			if c == ' ' || c == '\t' || c == '\n' {
+				// whitespace separators collapse and leading ones are skipped
+				if cur.Len() > 0 {
+					fields = append(fields, cur.String())
+					cur.Reset()
+				}
+				continue
+			}
+			fields = append(fields, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if cur.Len() > 0 {
+		fields = append(fields, cur.String())
+	}
+	for i, n := range names {
+		if i == len(names)-1 {
+			if i < len(fields) {
+				os.Setenv(n, strings.Join(fields[i:], string(seps[0])))
+			} else {
+				os.Setenv(n, "")
+			}
+			break
+		}
+		if i < len(fields) {
+			os.Setenv(n, fields[i])
+		} else {
+			os.Setenv(n, "")
+		}
+	}
+	return true
+}
+
+// setTrap records a trap action. EXIT is the one we can honour, so it is run
+// when the script ends; other signals are remembered only so `trap` can list
+// them, and the shell does not pretend to handle them.
+func (sh *shell) setTrap(sig, act string) {
+	if act == "-" || act == "" {
+		delete(sh.traps, sig)
+		return
+	}
+	sh.traps[sig] = act
+}
+
+// runExitTrap runs the EXIT trap once, if there is one.
+func (sh *shell) runExitTrap() {
+	act, ok := sh.traps["EXIT"]
+	if !ok {
+		return
+	}
+	delete(sh.traps, "EXIT")
+	sh.runString(act)
 }
 
 func (sh *shell) runFile(path string) int {
@@ -219,7 +339,11 @@ func (sh *shell) tryBackground(ao *andOrNode) int {
 		return 0
 	}
 	argv, err := sh.expandWords(cmd.words)
-	if err != nil || len(argv) == 0 {
+	if err != nil {
+		return 2
+	}
+	assignEnv, argv := applyAssignments(argv)
+	if len(argv) == 0 {
 		return 2
 	}
 	c, err := buildCmd(argv)
@@ -227,7 +351,7 @@ func (sh *shell) tryBackground(ao *andOrNode) int {
 		fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 		return 127
 	}
-	c.Env = os.Environ()
+	c.Env = append(os.Environ(), assignEnv...)
 	applyRedirs(c, cmd.redirs, sh)
 	if err := c.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "sh: %v\n", err)
@@ -328,6 +452,8 @@ func (sh *shell) execPipeExternal(cmds []*cmdNode) int {
 			fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 			return 2
 		}
+		// `FOO=bar cmd | other` is legal in every pipeline position
+		assignEnv, argv := applyAssignments(argv)
 		if len(argv) == 0 {
 			fmt.Fprintln(os.Stderr, "sh: empty command in pipeline")
 			return 2
@@ -337,7 +463,7 @@ func (sh *shell) execPipeExternal(cmds []*cmdNode) int {
 			fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 			return 127
 		}
-		c.Env = os.Environ()
+		c.Env = append(os.Environ(), assignEnv...)
 		var next *os.File
 		if i < len(cmds)-1 {
 			pr, pw, err := os.Pipe()
@@ -423,7 +549,7 @@ func (sh *shell) execCmd(cmd *cmdNode, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 		return 2
 	}
-	argv = applyAssignments(argv)
+	assignEnv, argv := applyAssignments(argv)
 	if len(argv) == 0 {
 		// pure redirection: create/truncate the files
 		for _, r := range cmd.redirs {
@@ -465,7 +591,7 @@ func (sh *shell) execCmd(cmd *cmdNode, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 		return 127
 	}
-	c.Env = os.Environ()
+	c.Env = append(os.Environ(), assignEnv...)
 	c.Stdin = in2
 	c.Stdout = out2
 	c.Stderr = err2
@@ -609,7 +735,10 @@ func (sh *shell) execCompound(n node, redirs []redir, stdin io.Reader, stdout, s
 			for _, pat := range item.patterns {
 				fields := sh.expandParts(pat)
 				for _, f := range fields {
-					if matchPattern(f, subject) {
+					// shell pattern semantics: `*` also matches `/` inside a
+					// path, which filepath.Match refuses; hashset strings such
+					// as `#/bin/sh#` need the shell behaviour.
+					if matchShellPat(f, subject) {
 						return sh.execList(item.body)
 					}
 				}
@@ -818,8 +947,10 @@ func selfPath() string {
 	return selfPathCache
 }
 
-// applyAssignments handles `FOO=bar` and `FOO=bar cmd ...`.
-func applyAssignments(argv []string) []string {
+// applyAssignments handles `FOO=bar` and `FOO=bar cmd ...`. With a command the
+// names go into that command's environment only, the way every real shell does
+// it; bare `FOO=bar` sets a shell variable that later lines can read.
+func applyAssignments(argv []string) (env []string, rest []string) {
 	i := 0
 	for i < len(argv) {
 		w := argv[i]
@@ -827,10 +958,18 @@ func applyAssignments(argv []string) []string {
 		if eq <= 0 || !validName(w[:eq]) {
 			break
 		}
-		os.Setenv(w[:eq], w[eq+1:])
+		env = append(env, w)
 		i++
 	}
-	return argv[i:]
+	rest = argv[i:]
+	if len(rest) == 0 {
+		for _, kv := range env {
+			if j := strings.IndexByte(kv, '='); j > 0 {
+				os.Setenv(kv[:j], kv[j+1:])
+			}
+		}
+	}
+	return env, rest
 }
 
 func validName(s string) bool {
@@ -1071,21 +1210,47 @@ func (sh *shell) builtin(argv []string, in io.Reader, out, errw io.Writer) (int,
 		sh.jobs = nil
 		return code, true
 	case "read":
-		var line string
-		if _, err := fmt.Fscanln(in, &line); err != nil {
+		// `read [-r] name...`: one line from stdin, split with $IFS. The last
+		// name takes the rest of the line, which is how maintainer scripts walk
+		// /etc/shells with `while IFS='#' read -r line _`.
+		raw := false
+		var names []string
+		for _, a := range argv[1:] {
+			if a == "-r" {
+				raw = true
+				continue
+			}
+			if strings.HasPrefix(a, "-") && len(a) > 1 {
+				continue
+			}
+			names = append(names, a)
+		}
+		line, eof, ok := readLineRaw(in, raw)
+		if !ok {
 			return 1, true
 		}
-		names := argv[1:]
-		if len(names) == 0 {
-			names = []string{"REPLY"}
+		if storeReadFields(names, line) && eof {
+			return 0, true
 		}
-		fields := strings.Fields(line)
-		for i, n := range names {
-			v := ""
-			if i < len(fields) {
-				v = fields[i]
+		if eof && line == "" {
+			return 1, true
+		}
+		return 0, true
+	case "trap":
+		if len(argv) == 1 {
+			for sig, act := range sh.traps {
+				fmt.Printf("trap -- '%s' %s\n", act, sig)
 			}
-			os.Setenv(n, v)
+			return 0, true
+		}
+		act := argv[1]
+		if len(argv) == 2 {
+			// `trap CMD` with no signal list means EXIT in every real shell
+			sh.setTrap("EXIT", act)
+			return 0, true
+		}
+		for _, sig := range argv[2:] {
+			sh.setTrap(strings.ToUpper(sig), act)
 		}
 		return 0, true
 	case ":":

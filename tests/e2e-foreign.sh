@@ -128,7 +128,7 @@ S() { "$BIN" --root "$ROOT" "$@"; }
 # ---- import: provenance lands in the metadata -------------------------------
 S import "$W/fakenews-1.2.3-1.deb" >"$W/logs/import.log" 2>&1
 chk "import succeeded" "test $? -eq 0"
-chk "import warns that scripts are stored, not run" "grep -q 'kept but not run' $W/logs/import.log"
+chk "import says scripts are kept as originals" "grep -q 'kept as originals' $W/logs/import.log"
 M=$(ls "$ROOT"/var/cache/scrab/pkgs/fakenews-*.scb 2>/dev/null | head -1)
 chk "the imported .scb is in the package cache" "test -n \"$M\" && test -s \"$M\""
 TOML=$(python3 - "$M" <<'PY'

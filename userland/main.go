@@ -66,6 +66,7 @@ func init() {
 	"find":     cmdFind,
 	"stat":     cmdStat,
 	"readlink": cmdReadlink,
+	"realpath": cmdRealpath,
 	"chown":    cmdChown,
 	"test":     cmdTest,
 	"[":        cmdTest,
