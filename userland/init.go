@@ -151,7 +151,10 @@ func ensureDevNodes() {
 		}
 		for _, n := range nodes {
 			path := "/dev/" + n.name
-			syscall.Mknod(path, syscall.S_IFCHR|0666, int(mkdev(n.major, n.minor)))
+			if err := syscall.Mknod(path, syscall.S_IFCHR|0666, int(mkdev(n.major, n.minor))); err != nil {
+				say(fmt.Sprintf("silicrab init: mknod %s: %v", path, err))
+				continue
+			}
 			os.Chmod(path, 0666)
 		}
 		os.Symlink("/proc/self/fd", "/dev/fd")
@@ -226,6 +229,17 @@ func hostName() string {
 	return ""
 }
 
+// every line init says also goes to /boot.log at the root of the rootfs. The
+// container console is not reachable from Android (and `droidspaces run` needs
+// a pty, which is exactly what may be broken), so this file is the only way to
+// read a boot that went wrong: cat /data/local/tmp/sx2/boot.log from Termux.
+var bootLogPath = "/boot.log"
+
 func say(msg string) {
-	fmt.Fprintln(os.Stdout, ":: "+msg)
+	line := ":: " + msg
+	fmt.Fprintln(os.Stdout, line)
+	if f, err := os.OpenFile(bootLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), line)
+		f.Close()
+	}
 }
