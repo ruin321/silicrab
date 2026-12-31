@@ -54,7 +54,7 @@ func cmdInit(args []string) int {
 	if isTTY(os.Stdin) {
 		return runShell()
 	}
-	for _, dev := range []string{"/dev/console", "/dev/tty1", "/dev/ttyS0", "/dev/tty"} {
+	for _, dev := range []string{"/dev/tty0", "/dev/console", "/dev/tty1", "/dev/ttyS0", "/dev/tty"} {
 		f, err := os.OpenFile(dev, os.O_RDWR, 0)
 		if err != nil {
 			continue
@@ -137,10 +137,13 @@ func ensureDevNodes() {
 			{"null", 1, 3}, {"zero", 1, 5}, {"full", 1, 7},
 			{"random", 1, 8}, {"urandom", 1, 9}, {"tty", 5, 0},
 			{"console", 5, 1}, {"ptmx", 5, 2},
+			// the virtual consoles: tty0 is whichever one the screen shows,
+			// so a program can draw on the VGA display by writing to it
+			{"tty0", 4, 0}, {"tty1", 4, 1}, {"ttyS0", 4, 64},
 		}
 		for _, n := range nodes {
 			path := "/dev/" + n.name
-			if err := syscall.Mknod(path, syscall.S_IFCHR|0666, int(mkdev(n.major, n.minor))); err != nil {
+			if err := syscall.Mknod(path, syscall.S_IFCHR|0666, int(mkdev(n.major, n.minor))); err != nil && err != syscall.EEXIST {
 				say(fmt.Sprintf("silicrab init: mknod %s: %v", path, err))
 				continue
 			}

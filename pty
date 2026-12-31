@@ -1,0 +1,8 @@
+Spectre V2 : Kernel not compiled with retpoline; no mitigation available!
+:: silicrab init: starting
+:: silicrab init: /dev/ptmx ready, pty logins work
+:: silicrab init: hostname silicrab
+:: syncing official from file:///opt/silicrab/repo
+warning: official: require_signature is disabled, index is not verified
+:: official: 2 package(s), generation 1798721326
+[Jsilicrab:/# [12C

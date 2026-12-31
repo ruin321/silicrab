@@ -198,6 +198,8 @@ jobs:
             boot.log
             install.log
             diskboot.log
+            rec/install.mp4
+            rec/boot.mp4
 
       - name: publish release
         # a manual run refreshes the current release too, so the assets on the

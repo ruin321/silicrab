@@ -16,6 +16,7 @@ with nearest-neighbour so the 80x25 text is readable.
 """
 
 import argparse
+import select
 import json
 import os
 import shutil
@@ -100,12 +101,50 @@ def wait_serial(path, needle, timeout):
     return False
 
 
-def record(q, frames_dir, duration, script, serial=None, stop_when=None):
+def frame_sig(path):
+    """A cheap fingerprint of a screendump: a hash of the pixels plus how much
+    of the screen is not black. Used to tell 'the console is idle at a prompt'
+    from 'something is still being printed'."""
+    with open(path, "rb") as f:
+        data = f.read()
+    body = data[600:]                      # past the P6 header
+    sample = body[::997]                   # every ~1KB of pixels
+    lit = sum(1 for b in sample if b)
+    return hash(body), lit
+
+
+def wait_quiet(q, frames_dir, need=4, limit=800):
+    """Screendump until the same picture repeats `need` times: that is the
+    moment the machine has stopped printing and is waiting for input. A fixed
+    sleep cannot do this, because the emulated CPU has no reliable speed."""
+    os.makedirs(frames_dir, exist_ok=True)
+    history = []
+    for i in range(limit):
+        # The boot screen is part of the recording, so these frames are kept
+        # and the capture that follows continues the numbering.
+        path = os.path.join(frames_dir, "f%05d.ppm" % i)
+        q.cmd("screendump", filename=path)
+        sig = frame_sig(path)
+        if sig[1] == 0:
+            history = []
+        else:
+            history.append(sig[0])
+            if len(history) >= need and len(set(history[-need:])) == 1:
+                return i + 1
+        time.sleep(0.25)
+    return limit
+
+
+def record(q, frames_dir, duration, script, serial=None, stop_when=None, start_quiet=False):
     """Grab a frame every 1/FPS seconds and run the key script at its times.
 
     script is a list of (t, text) fired once when elapsed passes t.
     """
     os.makedirs(frames_dir, exist_ok=True)
+    first = 0
+    if start_quiet:
+        first = wait_quiet(q, frames_dir)
+        print("  prompt after %d frames" % first)
     start = time.time()
     n = 0
     pending = sorted(script)
@@ -122,7 +161,7 @@ def record(q, frames_dir, duration, script, serial=None, stop_when=None):
             _, text = pending.pop(0)
             type_text(q, text)
             elapsed = time.time() - start
-        path = os.path.join(frames_dir, "f%05d.ppm" % n)
+        path = os.path.join(frames_dir, "f%05d.ppm" % (first + n))
         q.cmd("screendump", filename=path)
         n += 1
         time.sleep(max(0.0, 1.0 / FPS))
@@ -160,7 +199,12 @@ def run_qemu(args, qmp_path, kernel, initrd, append, disk, serial):
         "-drive", "file=%s,format=raw,if=ide,file.locking=off" % disk,
         "-no-reboot",
     ]
-    if serial:
+    if serial == "pty":
+        # a pty lets the caller type into the guest over the serial line: the
+        # PS/2 keyboard port never registers under this kernel, so the serial
+        # port is the only input path that actually reaches the guest
+        argv += ["-serial", "pty"]
+    elif serial:
         argv += ["-serial", "file:" + serial]
     if kernel:
         argv += ["-kernel", kernel]
@@ -172,36 +216,92 @@ def run_qemu(args, qmp_path, kernel, initrd, append, disk, serial):
     return proc
 
 
+def find_pty(q, label="serial0"):
+    for _ in range(60):
+        try:
+            for c in q.cmd("query-chardev")["return"]:
+                fn = c.get("filename", "")
+                if c.get("label") == label and fn.startswith("pty:"):
+                    return fn[4:]
+        except SystemExit:
+            pass
+        time.sleep(0.2)
+    raise SystemExit("no serial pty")
+
+
 def phase_install(a):
     qmp = os.path.join(a.out, "install.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
-    serial = os.path.join(a.out, "install.serial")
-    if os.path.exists(serial):
-        os.unlink(serial)
+    # console order matters: /dev/console is the last console= given, so the
+    # shell lands on ttyS0. The installer is then started with its stdin on
+    # ttyS0 and its stdout on tty0: the keys travel down the serial line (where
+    # they can be delivered from outside) and the menus are drawn on the VGA
+    # screen, which is what gets recorded.
     proc = run_qemu(a, qmp, a.kernel, a.initrd,
-                    "console=tty0 console=ttyS0,115200 quiet", a.disk, serial)
+                    "console=tty0 console=ttyS0,115200 quiet", a.disk, "pty")
     q = QMP(qmp)
-    # Any prompt style contains '/#': match the part that does not depend on
-    # which sx the image was built with.
-    if not wait_serial(serial, "/#", 240):
-        print("install: the live image never reached a prompt", file=sys.stderr)
-    # The live image reaches its shell about eight seconds in; the installer is
-    # driven from there. Enter accepts the welcome page, the default menu entry
-    # is the disk, the disk list preselects the first disk, and the two
-    # confirmations start on the safe entry so they need a Down first.
-    script = [
-        (2.0, "silicrab-install\n"),
-        (7.0, "\n"),           # welcome -> continue
-        (9.0, "\n"),           # target menu -> disk
-        (11.0, "\n"),          # disk list -> first disk
-        (13.0, "down\n"),      # 取消 -> 擦除并安装
-        (15.5, "silicon\n"),   # hostname
-        (18.0, "\n"),          # empty root password
-        (20.0, "down\n"),      # 返回 -> 开始安装
-    ]
+    pty = find_pty(q)
+    print("  serial pty %s" % pty)
+    fd = os.open(pty, os.O_RDWR | os.O_NOCTTY)
+
+    # let the emulated machine finish booting; TCG has no fixed speed, so this
+    # waits for the shell to answer rather than for a wall-clock delay
+    ready = False
+    deadline = time.time() + 180
+    while time.time() < deadline and not ready:
+        time.sleep(3)
+        os.write(fd, b"echo READY\n")
+        buf = b""
+        end = time.time() + 2.0
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.4)
+            if r:
+                buf += os.read(fd, 65536)
+        if b"READY" in buf:
+            ready = True
+    if not ready:
+        raise SystemExit("the live image never answered on the serial line")
+
+    os.write(fd, b"silicrab-install </dev/ttyS0 >/dev/tty0 2>&1\n")
+
     frames = os.path.join(a.out, "install")
-    n = record(q, frames, a.duration, script, serial=serial, stop_when="install finished")
+    os.makedirs(frames, exist_ok=True)
+    start = time.time()
+    steps = [
+        (2.0, b"\r"),                      # welcome -> continue
+        (3.6, b"\r"),                      # target menu -> disk
+        (5.2, b"\r"),                      # disk list -> first disk
+        (7.0, b"\x1b[B\r"),                # 取消 -> 擦除并安装
+        (9.0, b"silicon\r"),               # hostname
+        (11.5, b"\r"),                     # empty root password
+        (13.5, b"\x1b[B\r"),               # 返回 -> 开始安装
+    ]
+    n = 0
+    quiet = 0
+    prev = None
+    while True:
+        elapsed = time.time() - start
+        if elapsed > a.duration:
+            break
+        while steps and elapsed >= steps[0][0]:
+            _, keys = steps.pop(0)
+            os.write(fd, keys)
+        path = os.path.join(frames, "f%05d.ppm" % n)
+        q.cmd("screendump", filename=path)
+        with open(path, "rb") as fh:
+            sig = hash(fh.read()[600:][::997])
+        if sig == prev:
+            quiet += 1
+        else:
+            quiet = 0
+        prev = sig
+        n += 1
+        # the finished page waits for a keypress, so a screen that has stopped
+        # changing for a while is the end of the run
+        if elapsed > 30.0 and quiet >= 6:
+            break
+        time.sleep(1.0 / FPS)
     try:
         q.cmd("quit")
     except SystemExit:
@@ -223,18 +323,17 @@ def phase_boot(a):
     # GRUB picks the first entry after its timeout; the installed system's own
     # init then announces itself, and a shell shows what actually landed on the
     # disk.
-    # Boot screen from the first frame: GRUB's menu, the kernel, init, then the
-    # shell. The clock here is absolute because the prompt appears at whatever
-    # speed the emulated CPU manages; the commands are late enough to land after
-    # it and harmless if they do not.
+    # The whole boot is recorded: GRUB's menu, the kernel, init, the shell. The
+    # ready moment is found by watching the screen go quiet, and the commands
+    # follow it.
     script = [
-        (28.0, "cat /etc/hostname\n"),
-        (32.0, "uname -r\n"),
-        (36.0, "ls /boot\n"),
-        (40.0, "mount | head -3\n"),
+        (1.5, "cat /etc/hostname\n"),
+        (5.0, "uname -r\n"),
+        (8.5, "ls /boot\n"),
+        (12.0, "scrab list --installed\n"),
     ]
     frames = os.path.join(a.out, "boot")
-    n = record(q, frames, a.duration, script, serial=serial)
+    n = record(q, frames, a.duration, script, start_quiet=True)
     try:
         q.cmd("quit")
     except SystemExit:
@@ -255,7 +354,7 @@ def main():
     a = p.parse_args()
 
     if not a.duration:
-        a.duration = 60.0 if a.phase == "install" else 48.0
+        a.duration = 180.0 if a.phase == "install" else 120.0
     os.makedirs(a.out, exist_ok=True)
     out = phase_install(a) if a.phase == "install" else phase_boot(a)
     print("wrote", out, os.path.getsize(out), "bytes")

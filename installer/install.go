@@ -505,7 +505,7 @@ func finishInstall(root string, cfg installConfig, disk bool, rootSpec string, l
 		"menuentry \"Silicrab Linux 0.1 (SiC)\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
 		"    set root=(hd0,msdos1)\n" +
-		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=tty0 console=ttyS0,115200 quiet\n" +
+		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200 console=tty0 quiet\n" +
 		"}\n\n" +
 		"menuentry \"Silicrab Linux 0.1 (SiC) - serial console\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
