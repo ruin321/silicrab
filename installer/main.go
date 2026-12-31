@@ -240,8 +240,9 @@ func diskFlow(s *Screen, cfg installConfig) int {
 
 	s.clearBody()
 	s.frame("System settings", "step 3/4", "")
-	host, _ := s.input("Hostname", *flagHostname, false)
-	pass, _ := s.input("root password (empty = no password)", "", true)
+	// both fields are on screen from the start: a form, not a queue
+	host, _ := s.inputAt(7, "Hostname", *flagHostname, false)
+	pass, _ := s.inputAt(11, "root password (empty = no password)", "", true)
 
 	s.clearBody()
 	s.frame("Summary", "step 4/4", "")

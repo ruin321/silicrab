@@ -260,10 +260,15 @@ func (s *Screen) menu(items []string, sel int) int {
 
 // input reads a line with an optional default and optional masking.
 func (s *Screen) input(label, def string, mask bool) (string, bool) {
-	if s.cur > s.bot-2 {
+	return s.inputAt(s.cur, label, def, mask)
+}
+
+// inputAt paints a field at an absolute row, so a page can show a whole form at
+// once instead of one field after another on a moving cursor.
+func (s *Screen) inputAt(row int, label, def string, mask bool) (string, bool) {
+	if row > s.bot-2 {
 		return "", false
 	}
-	row := s.cur
 	draw := func(buf []rune) {
 		s.at(row, 3)
 		w(esc + "[K" + white + label + reset)

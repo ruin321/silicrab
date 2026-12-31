@@ -167,7 +167,12 @@ def record(q, frames_dir, duration, script, serial=None, stop_when=None, start_q
             break
         while pending and elapsed >= pending[0][0]:
             _, text = pending.pop(0)
-            type_text(q, text)
+            if text.startswith("!"):
+                # a named key ("!ret", "!down", "!esc"): HMP sendkey takes one
+                # key name at a time, so "down" must never be typed as letters
+                q.key(text[1:])
+            else:
+                type_text(q, text)
             elapsed = time.time() - start
         path = os.path.join(frames_dir, "f%05d.ppm" % (first + n))
         q.cmd("screendump", filename=path)
@@ -287,13 +292,16 @@ def phase_install(a):
     os.makedirs(frames, exist_ok=True)
     script = [
         (2.0, "silicrab-install\r"),
-        (9.0, "\r"),                      # welcome -> continue
-        (13.0, "\r"),                     # target list -> disk
-        (17.0, "\r"),                     # disk list -> first disk
-        (21.0, "down\r"),                 # cancel -> erase and install
-        (26.0, "silicon\r"),              # hostname
-        (31.0, "\r"),                     # empty root password
-        (35.0, "\x1b[B\r"),              # back -> start installing
+        (10.0, "!ret"),                   # welcome -> target list
+        (14.0, "!ret"),                   # target list -> disk list
+        (18.0, "!ret"),                   # disk list -> confirm
+        (23.0, "!down"),                  # cancel -> erase and install
+        (24.5, "!ret"),                   # start installing
+        (110.0, "!ret"),                  # install finished -> settings
+        (116.0, "silicon\r"),             # hostname
+        (122.0, "!ret"),                  # empty root password
+        (128.0, "!ret"),                  # summary -> write to disk
+        (150.0, "!ret"),                  # done page
     ]
     n = record(q, frames, a.duration, script)
     print("  install: %d frames" % n, flush=True)
