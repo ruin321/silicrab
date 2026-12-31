@@ -97,9 +97,13 @@ func cmdShell(args []string) int {
 	if isTTY(os.Stdin) {
 		sh.interactive = true
 		signal.Ignore(os.Interrupt)
-		sourceFile(sh, "/etc/profile")
-		if home := os.Getenv("HOME"); home != "" {
-			sourceFile(sh, filepath.Join(home, ".sxrc"))
+		// SX_NO_PROFILE skips the rc files: a test, or a rescue session on a
+		// machine whose profile is not something this shell can run
+		if os.Getenv("SX_NO_PROFILE") == "" {
+			sourceFile(sh, "/etc/profile")
+			if home := os.Getenv("HOME"); home != "" {
+				sourceFile(sh, filepath.Join(home, ".sxrc"))
+			}
 		}
 		sh.repl()
 		return sh.last

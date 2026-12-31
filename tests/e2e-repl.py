@@ -30,11 +30,15 @@ def check(name, ok, detail=""):
 
 
 class Session:
-    def __init__(self, cols=40, rows=24):
+    def __init__(self, cols=40, rows=24, profile=False):
         self.home = tempfile.mkdtemp(prefix="sxrepl-")
         env = dict(os.environ)
         env.update({"TERM": "xterm", "HOME": self.home, "PATH": "/usr/bin:/bin", "PS1": ""})
         env.pop("SX_HISTFILE", None)
+        if not profile:
+            # /etc/profile belongs to the host, and a runner's profile can start
+            # whatever it likes; these checks are about sx, not about the host
+            env["SX_NO_PROFILE"] = "1"
         self.master, slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.proc = subprocess.Popen(
@@ -74,6 +78,12 @@ class Session:
             return False
         return True
 
+
+# 0. what does the host profile do to us? (diagnostic only, never fatal)
+probe = Session(profile=True)
+probe.send(b"echo probe-shell=$0\r")
+print("bootstrap output:", repr(probe.out[:260]))
+probe.close()
 
 # 1. history: up arrow brings back the previous line, not a ^[[A literal
 s = Session()
