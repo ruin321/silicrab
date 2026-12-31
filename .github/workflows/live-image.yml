@@ -100,6 +100,8 @@ jobs:
             sleep 3
             echo 'echo INSTALL_PASS_DONE'
             sleep 2
+            echo 'poweroff -f'
+            sleep 6
           ) | timeout 220 qemu-system-x86_64 \
               -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
               -append "console=ttyS0 quiet" -m 512M -smp 2 -nographic -no-reboot \

@@ -50,6 +50,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "silicrab-install: %v\n", err)
 			os.Exit(1)
 		}
+		fmt.Printf(":: install finished: %s (hostname %s)\n", *flagAuto, icfg.Hostname)
 		return
 	}
 	if *flagContainer != "" {
