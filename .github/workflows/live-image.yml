@@ -91,7 +91,9 @@ jobs:
           ( sleep 6
             echo 'ls -l /opt/silicrab/install'
             echo 'cat /proc/partitions'
-            echo 'ls -l /dev | head -30'
+            echo 'ls /dev'
+            echo 'ls -l /dev/sda'
+            echo 'cat /proc/partitions'
             echo 'silicrab-install --auto /dev/sda --hostname silicon --yes > /tmp/inst.log 2>&1; echo INSTALL_RC=$?'
             sleep 70
             echo 'cat /tmp/inst.log'
