@@ -142,12 +142,15 @@ def main():
             if os.path.exists(log):
                 with open(log, "rb") as f:
                     serial = f.read()[-4000:].decode("latin1")
+            # The installer paints a dark theme: a picture can be "few colours"
+            # and still be the GUI, so the serial log gets a vote too.
+            launcher = "starting the graphical installer" in serial
             print("%5.1fs lit=%.2f colours=%d %s" % (
                 time.time() - t0, l, c,
-                "gui" if c > 60 and 0.03 < l < 0.9 else
+                "gui" if launcher or (c > 60 and 0.03 < l < 0.9) else
                 ("serial-ready" if "silicrab init" in serial else "")), flush=True)
             shots.append(p)
-            if c > 60 and 0.03 < l < 0.9:
+            if launcher or (c > 60 and 0.03 < l < 0.9):
                 time.sleep(1.5)
                 for k in range(3):
                     shot = os.path.join(a.out, "gui%d.ppm" % k)
@@ -157,6 +160,9 @@ def main():
                 print("  wrote gui0..2.png")
                 break
             time.sleep(a.every)
+        # Whatever happened, the last frame is worth keeping as a PNG.
+        if shots:
+            save_png(shots[-1], os.path.join(a.out, "last.png"))
         print("serial tail:")
         if os.path.exists(log):
             with open(log, "rb") as f:

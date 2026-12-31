@@ -156,7 +156,19 @@ func mountAll() {
 
 func ensureDevNodes() {
 	if fi, err := os.Stat("/dev/null"); err != nil || fi.Mode()&os.ModeDevice == 0 {
-		// /dev is probably an empty dir: make a small tmpfs and populate it
+		// /dev is empty. Mount the kernel's own devtmpfs first: it already holds
+		// every device the kernel registered -- /dev/fb0, /dev/input/event*, the
+		// disks -- while a hand-made tmpfs can only guess at them. Guessing is
+		// exactly how the framebuffer went missing on the live medium: the screen
+		// was a working efifb, and init still decided there was no console for it.
+		if err := syscall.Mount("devtmpfs", "/dev", "devtmpfs", syscall.MS_NOSUID, "mode=0755"); err == nil {
+			ensureFbNode()
+			return
+		} else {
+			say(fmt.Sprintf("silicrab init: mount devtmpfs: %v", err))
+		}
+		// No devtmpfs (old kernel, or already replaced): make a small tmpfs and
+		// populate it
 		if err := syscall.Mount("tmpfs", "/dev", "tmpfs", syscall.MS_NOSUID|syscall.MS_STRICTATIME, "mode=755"); err != nil {
 			say(fmt.Sprintf("silicrab init: mount /dev: %v", err))
 		}
@@ -195,6 +207,22 @@ func ensureDevNodes() {
 		os.Symlink("/proc/self/fd/0", "/dev/stdin")
 		os.Symlink("/proc/self/fd/1", "/dev/stdout")
 		os.Symlink("/proc/self/fd/2", "/dev/stderr")
+	}
+	ensureFbNode()
+}
+
+// ensureFbNode puts /dev/fb0 back when /dev was assembled by hand. Major 29 is
+// the framebuffer class and a machine has a single console framebuffer, so the
+// node is derived from sysfs rather than invented.
+func ensureFbNode() {
+	if _, err := os.Stat("/dev/fb0"); err == nil {
+		return
+	}
+	if _, err := os.Stat("/sys/class/graphics/fb0"); err != nil {
+		return
+	}
+	if err := syscall.Mknod("/dev/fb0", syscall.S_IFCHR|0660, (29<<8)|0); err != nil {
+		say(fmt.Sprintf("silicrab init: mknod /dev/fb0: %v", err))
 	}
 }
 
