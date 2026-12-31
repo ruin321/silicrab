@@ -144,13 +144,17 @@ def main():
                     serial = f.read()[-4000:].decode("latin1")
             # The installer paints a dark theme: a picture can be "few colours"
             # and still be the GUI, so the serial log gets a vote too.
-            launcher = "starting the graphical installer" in serial
+            # init's own log may never reach the serial file once /dev is a real
+            # devtmpfs, so the picture has to speak for itself: the installer's
+            # dark theme is a lot of colours over an almost fully covered screen,
+            # and "almost fully covered" is not a failure.
+            launcher = "starting the graphical installer" in serial or (c > 60 and l > 0.5)
             print("%5.1fs lit=%.2f colours=%d %s" % (
                 time.time() - t0, l, c,
-                "gui" if launcher or (c > 60 and 0.03 < l < 0.9) else
+                "gui" if launcher else
                 ("serial-ready" if "silicrab init" in serial else "")), flush=True)
             shots.append(p)
-            if launcher or (c > 60 and 0.03 < l < 0.9):
+            if launcher:
                 time.sleep(1.5)
                 for k in range(3):
                     shot = os.path.join(a.out, "gui%d.ppm" % k)
