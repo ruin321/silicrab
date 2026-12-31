@@ -163,8 +163,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ovmf
+          # Two boots, both at loglevel 8 with initcall_debug: one through
+          # SeaBIOS+vesafb, one through OVMF+efifb. Whichever one goes dark tells
+          # us, by the last initcall it printed, where the kernel actually stops.
           python3 tests/snap-gui.py --iso image/out/silicrab-live-*.iso \
-            --out gui --uefi --limit 300 --every 5 || true
+            --out gui/bios --limit 200 --every 5 || true
+          python3 tests/snap-gui.py --iso image/out/silicrab-live-*.iso \
+            --out gui --uefi --port 34 --limit 300 --every 5 || true
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -33,13 +33,30 @@ insmod all_video
 set gfxmode=1024x768x32
 set gfxpayload=keep
 
+# No quiet anywhere: every entry prints at loglevel 8 with initcall_debug, so a
+# boot that stops early says which initcall it stopped in instead of going dark.
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet video=vesafb:1024x768-32@60
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug video=vesafb:1024x768-32@60
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+
+menuentry "Silicrab Linux 0.1 (SiC) - live (graphics diagnostics)" {
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=serial,ttyS0,115200
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+
+menuentry "Silicrab Linux 0.1 (SiC) - live (UEFI diagnostics)" {
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=efi,keep
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+
+menuentry "Silicrab Linux 0.1 (SiC) - live (no framebuffer)" {
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug video=vesafb:off video=efifb:off
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
 menuentry "Silicrab Linux 0.1 (SiC) - live (serial console only)" {
-    linux /boot/bzImage console=ttyS0,115200 quiet
+    linux /boot/bzImage console=ttyS0,115200 ignore_loglevel initcall_debug
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 EOF

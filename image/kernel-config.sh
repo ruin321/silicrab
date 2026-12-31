@@ -53,6 +53,14 @@ scripts/config --enable EFI
 scripts/config --enable EFI_STUB
 scripts/config --enable FB_EFI
 scripts/config --enable FRAMEBUFFER_CONSOLE
+scripts/config --enable FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
+scripts/config --enable DUMMY_CONSOLE
+scripts/config --enable FONT_8X16
+# Diagnostic output has to survive a console that never finishes taking over:
+# earlyprintk writes through the firmware (EFI) or the UART before printk's
+# consoles exist at all, which is how we find out where a silent boot stops.
+scripts/config --enable EARLY_PRINTK
+scripts/config --enable EARLY_PRINTK_EFI
 scripts/config --enable INPUT_EVDEV
 scripts/config --enable BINFMT_ELF
 scripts/config --enable BINFMT_SCRIPT
