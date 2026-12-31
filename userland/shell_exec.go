@@ -331,12 +331,19 @@ func (sh *shell) prompt() string {
 	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(wd, home) {
 		wd = "~" + strings.TrimPrefix(wd, home)
 	}
-	// two-tone prompt: the name stays quiet, the directory is the part you
-	// actually read, and the trailing sign tells you who you are at a glance
-	if os.Getuid() == 0 {
-		return "\x1b[1;36msilicrab\x1b[0m:\x1b[1;34m" + wd + "\x1b[0m\x1b[1;31m#\x1b[0m "
+	// The hostname is read, not hardcoded: an installed system that says
+	// silicon in /etc/hostname has to say silicon here too.
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "silicrab"
 	}
-	return "\x1b[1;36msilicrab\x1b[0m:\x1b[1;34m" + wd + "\x1b[0m\x1b[1;32m$\x1b[0m "
+	// SiC palette: amber for the machine, a cool blue path, and a sign that
+	// says at a glance whether you are root. The name is bold so the eye can
+	// skip it; the path is the part you actually read.
+	if os.Getuid() == 0 {
+		return "\x1b[1;38;5;180m" + host + "\x1b[0m \x1b[38;5;111m" + wd + "\x1b[0m \x1b[1;31m#\x1b[0m "
+	}
+	return "\x1b[1;38;5;180m" + host + "\x1b[0m \x1b[38;5;111m" + wd + "\x1b[0m \x1b[1;32m$\x1b[0m "
 }
 
 func (sh *shell) runReader(r io.Reader) int {
