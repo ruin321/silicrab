@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"syscall"
 )
 
@@ -353,8 +354,19 @@ func installToDisk(dev string, cfg installConfig, log func(bool, string)) error 
 	f.Close()
 	say(true, fmt.Sprintf("GRUB core.img written (%d sectors at LBA 1)", len(core)/512))
 
-	// 3. format the partition with our own mkfs
+	// 3. format the partition with our own mkfs. The table was just written,
+	// so the kernel has to re-read it, which is asynchronous: ask for the
+	// re-read, wait until sysfs lists the partition, then make /dev entry for
+	// it. mkfs opens the partition by name and would otherwise fail with "no
+	// such file or directory" while /proc/partitions already shows it.
 	part := partName(dev, 1)
+	refreshPartitions(dev)
+	if err := waitBlockNode(part, 5*time.Second); err != nil {
+		return err
+	}
+	if err := ensureDeviceNode(part); err != nil {
+		return err
+	}
 	mkfs := findTool("mkfs.ext2", "mke2fs")
 	if mkfs == "" {
 		return fmt.Errorf("mkfs.ext2 not found in the live image")
@@ -362,10 +374,6 @@ func installToDisk(dev string, cfg installConfig, log func(bool, string)) error 
 	out, err := run(mkfs, "-q", "-L", "silicrab", part)
 	if err != nil {
 		return fail("mkfs.ext2 "+part+" ("+strings.TrimSpace(out)+")", err)
-	}
-	// The kernel may not have picked up the new partition table yet.
-	if _, err := os.Stat(part); err != nil {
-		refreshPartitions(dev)
 	}
 	say(true, "formatted "+part+" as ext2")
 
@@ -411,6 +419,23 @@ func partName(dev string, n int) string {
 		return dev + "p" + fmt.Sprint(n)
 	}
 	return dev + fmt.Sprint(n)
+}
+
+// waitBlockNode blocks until sysfs lists <dev>, which is how long the kernel
+// takes to finish re-reading a partition table. Without the wait, the node is
+// made from a sysfs entry that is not there yet.
+func waitBlockNode(dev string, d time.Duration) error {
+	name := filepath.Base(dev)
+	deadline := time.Now().Add(d)
+	for {
+		if _, err := os.ReadFile("/sys/class/block/" + name + "/dev"); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the kernel never listed %s after re-reading the table; /dev holds: %s", dev, listDev())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // refreshPartitions asks the kernel to re-read a disk's partition table.
