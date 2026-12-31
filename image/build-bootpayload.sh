@@ -27,10 +27,34 @@ done
 
 # biosdisk: read sectors from the BIOS; part_msdos: find msdos1; ext2: read the
 # rootfs; normal+linux+configfile: parse grub.cfg and boot a bzImage.
+# The embedded config deliberately does two things. It points at the real
+# /boot/grub/grub.cfg so the installed system's boot menu is what decides, and
+# it also keeps a fallback entry: if the config cannot be read (the usual
+# reason is a GRUB module that failed to load), the disk still boots instead of
+# stopping at an empty menu that waits for a keypress forever.
+embed=$(mktemp)
+cat > "$embed" <<'EOF'
+set prefix=(hd0,msdos1)/boot/grub
+insmod biosdisk
+insmod part_msdos
+insmod ext2
+set root=(hd0,msdos1)
+if [ -f /boot/grub/grub.cfg ]; then
+    configfile /boot/grub/grub.cfg
+fi
+set timeout=0
+set default=0
+menuentry "Silicrab Linux 0.1 (SiC)" {
+    set root=(hd0,msdos1)
+    linux /boot/bzImage root=/dev/sda1 rw rootfstype=ext2 console=tty0 console=ttyS0,115200 quiet
+}
+EOF
+
 grub-mkimage -O i386-pc -o "$out/core.img" \
     -p '(hd0,msdos1)/boot/grub' \
-    -c /dev/null \
+    -c "$embed" \
     biosdisk part_msdos ext2 normal linux configfile echo test ls cat
+rm -f "$embed"
 
 install -m644 "$moduledir/boot.img" "$out/boot.img"
 
