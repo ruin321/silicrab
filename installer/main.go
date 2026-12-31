@@ -24,10 +24,26 @@ var (
 	flagPassword  = flag.String("password", "", "root password (empty = no password)")
 	flagYes       = flag.Bool("yes", false, "skip the final confirmation")
 	flagSource    = flag.String("source", payloadDir, "directory holding rootfs.tar.xz, bzImage, boot.img, core.img")
+	flagGUI       = flag.Bool("gui", false, "run the framebuffer installer instead of the text one")
+	flagRender    = flag.String("render", "", "paint one page to a PPM file: page=welcome,target,disk,confirm,settings,summary,install,done")
+	flagRenderOut = flag.String("render-out", "/tmp/page.ppm", "where --render writes")
 )
 
 func main() {
 	flag.Parse()
+
+	if *flagRender != "" {
+		cv := renderPage(*flagRender, 1024, 768)
+		if cv == nil {
+			fmt.Fprintln(os.Stderr, "render: fonts missing")
+			os.Exit(1)
+		}
+		if err := cv.SavePPM(*flagRenderOut); err != nil {
+			fmt.Fprintln(os.Stderr, "render:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	src := *flagSource
 	rootfs := filepath.Join(src, "rootfs.tar.xz")
@@ -43,6 +59,16 @@ func main() {
 		Kernel:   filepath.Join(src, "bzImage"),
 		BootImg:  filepath.Join(src, "boot.img"),
 		CoreImg:  filepath.Join(src, "core.img"),
+	}
+
+	if *flagGUI {
+		if rc := guiMain(icfg); rc >= 0 {
+			if rc == 0 {
+				powerOff()
+			}
+			return
+		}
+		fmt.Fprintln(os.Stderr, "silicrab-install: framebuffer unusable, using the text installer")
 	}
 
 	if *flagAuto != "" {

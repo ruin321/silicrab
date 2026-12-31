@@ -27,9 +27,14 @@ cp "$out/silicrab-initramfs.cpio.gz" "$root/boot/silicrab-initramfs.cpio.gz"
 cat > "$root/boot/grub/grub.cfg" <<'EOF'
 set timeout=5
 set default=0
+# a graphical installer needs a real framebuffer: GRUB sets a VBE mode and the
+# kernel inherits it through screen_info, so vesafb has something to map.
+insmod all_video
+set gfxmode=1024x768x32
+set gfxpayload=keep
 
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=tty0 console=ttyS0,115200 quiet
+    linux /boot/bzImage console=ttyS0,115200 quiet video=vesafb:1024x768-32@60
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 

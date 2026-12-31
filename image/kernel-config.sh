@@ -35,6 +35,14 @@ scripts/config --enable PROC_FS
 scripts/config --enable SYSFS
 scripts/config --enable BLK_DEV_INITRD
 scripts/config --enable RD_GZIP
+# The installer paints a real framebuffer instead of VGA text: vesafb for the
+# screen, evdev for the keyboard and mouse behind it.
+scripts/config --enable FB
+scripts/config --enable FB_VESA
+scripts/config --enable FB_CFB_FILLRECT
+scripts/config --enable FB_CFB_COPYAREA
+scripts/config --enable FB_CFB_IMAGEBLIT
+scripts/config --enable INPUT_EVDEV
 scripts/config --enable BINFMT_ELF
 scripts/config --enable BINFMT_SCRIPT
 scripts/config --enable MULTIUSER

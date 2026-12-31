@@ -7,6 +7,7 @@ import (
 	"unsafe"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,6 +65,15 @@ func cmdInit(args []string) int {
 			syscall.Dup3(int(f.Fd()), fd, 0)
 		}
 		syscall.Setsid()
+		if canGraphical() {
+			say("silicrab init: /dev/fb0 and an evdev keyboard are here, starting the graphical installer")
+			c := exec.Command("/sbin/silicrab-install", "--gui")
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if err := c.Run(); err != nil {
+				say("silicrab init: graphical installer: " + err.Error())
+			}
+			say("silicrab init: installer left, dropping to the shell")
+		}
 		return runShell()
 	}
 
@@ -71,6 +81,19 @@ func cmdInit(args []string) int {
 	for {
 		time.Sleep(3600 * time.Second)
 	}
+}
+
+// canGraphical reports whether a framebuffer and an input device exist: the
+// graphical installer needs both, and without them the text UI is the honest
+// fallback.
+func canGraphical() bool {
+	fb, err := os.OpenFile("/dev/fb0", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	fb.Close()
+	matches, _ := filepath.Glob("/dev/input/event*")
+	return len(matches) > 0
 }
 
 func runShell() int {
