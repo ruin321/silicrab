@@ -12,6 +12,17 @@ scripts/config --enable X86_64
 scripts/config --enable PRINTK
 scripts/config --enable TTY
 scripts/config --enable VT
+scripts/config --enable VT_CONSOLE
+scripts/config --enable VGA_CONSOLE
+# A machine you install onto has to accept typing. tinyconfig leaves the whole
+# input stack off, so tty0 gets no keystrokes and the installer's menu moves
+# for nobody; PS/2 covers the emulated machine and every real one whose USB
+# keyboard the firmware presents as PS/2.
+scripts/config --enable INPUT
+scripts/config --enable INPUT_KEYBOARD
+scripts/config --enable SERIO
+scripts/config --enable SERIO_I8042
+scripts/config --enable KEYBOARD_ATKBD
 scripts/config --enable UNIX98_PTYS
 scripts/config --enable SERIAL_8250
 scripts/config --enable SERIAL_8250_CONSOLE

@@ -69,8 +69,11 @@ class QMP:
         return self._result()
 
     def key(self, ch):
+        # HMP's sendkey rather than the QMP command: some QEMU builds only
+        # register the QMP one when a display backend hands them an input
+        # handler, and the HMP path works either way.
         qmp_key = CHARMAP.get(ch, ch)
-        self.cmd("sendkey", keys=qmp_key)
+        self.cmd("human-monitor-command", **{"command-line": "sendkey " + qmp_key})
 
 
 def type_text(q, text, per_key=0.055):
@@ -81,7 +84,23 @@ def type_text(q, text, per_key=0.055):
         time.sleep(per_key)
 
 
-def record(q, frames_dir, duration, script):
+def wait_serial(path, needle, timeout):
+    """Wait until the serial transcript shows a string. Writing to tty0 and
+    ttyS0 at once makes this a reliable clock: the emulated CPU speed is not
+    something a fixed sleep can be trusted with."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with open(path, "rb") as f:
+                if needle in f.read().decode("utf-8", "replace"):
+                    return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def record(q, frames_dir, duration, script, serial=None, stop_when=None):
     """Grab a frame every 1/FPS seconds and run the key script at its times.
 
     script is a list of (t, text) fired once when elapsed passes t.
@@ -90,9 +109,14 @@ def record(q, frames_dir, duration, script):
     start = time.time()
     n = 0
     pending = sorted(script)
+    stopped_at = None
     while True:
         elapsed = time.time() - start
         if elapsed > duration:
+            break
+        if stop_when and stopped_at is None and serial and serial_has(serial, stop_when):
+            stopped_at = elapsed
+        if stopped_at is not None and elapsed - stopped_at > 4.0:
             break
         while pending and elapsed >= pending[0][0]:
             _, text = pending.pop(0)
@@ -103,6 +127,14 @@ def record(q, frames_dir, duration, script):
         n += 1
         time.sleep(max(0.0, 1.0 / FPS))
     return n
+
+
+def serial_has(path, needle):
+    try:
+        with open(path, "rb") as f:
+            return needle.encode() in f.read()
+    except FileNotFoundError:
+        return False
 
 
 def encode(frames_dir, out_path):
@@ -117,20 +149,26 @@ def encode(frames_dir, out_path):
     return out_path
 
 
-def run_qemu(args, qmp_path, kernel, initrd, append, disk):
+def run_qemu(args, qmp_path, kernel, initrd, append, disk, serial):
     argv = [
         "qemu-system-x86_64", "-m", "512M", "-smp", "2",
-        "-display", "none", "-vga", "std",
+        # A VNC backend runs headless but still registers the display and the
+        # keyboard, which is what makes QMP screendump and sendkey exist at
+        # all: with -display none QEMU has no input handler to send keys to.
+        "-display", "vnc=127.0.0.1:%d" % (10 + os.getpid() % 40), "-vga", "std",
         "-qmp", "unix:%s,server=on,wait=off" % qmp_path,
-        "-drive", "file=%s,format=raw,if=ide" % disk,
+        "-drive", "file=%s,format=raw,if=ide,file.locking=off" % disk,
         "-no-reboot",
     ]
+    if serial:
+        argv += ["-serial", "file:" + serial]
     if kernel:
         argv += ["-kernel", kernel]
         if initrd:
             argv += ["-initrd", initrd]
         argv += ["-append", append]
-    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    log = open(os.path.join(os.path.dirname(qmp_path) or ".", "qemu-%s.log" % os.path.basename(qmp_path)), "wb")
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=log)
     return proc
 
 
@@ -138,25 +176,32 @@ def phase_install(a):
     qmp = os.path.join(a.out, "install.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
-    proc = run_qemu(a, qmp, a.kernel, a.initrd, "console=tty0 quiet", a.disk)
+    serial = os.path.join(a.out, "install.serial")
+    if os.path.exists(serial):
+        os.unlink(serial)
+    proc = run_qemu(a, qmp, a.kernel, a.initrd,
+                    "console=tty0 console=ttyS0,115200 quiet", a.disk, serial)
     q = QMP(qmp)
+    # Any prompt style contains '/#': match the part that does not depend on
+    # which sx the image was built with.
+    if not wait_serial(serial, "/#", 240):
+        print("install: the live image never reached a prompt", file=sys.stderr)
     # The live image reaches its shell about eight seconds in; the installer is
     # driven from there. Enter accepts the welcome page, the default menu entry
     # is the disk, the disk list preselects the first disk, and the two
     # confirmations start on the safe entry so they need a Down first.
     script = [
-        (9.0, "silicrab-install\n"),
-        (12.0, "\n"),          # welcome -> continue
-        (13.5, "\n"),          # target menu -> disk
-        (15.0, "\n"),          # disk list -> first disk
-        (16.8, "down\n"),      # 取消 -> 擦除并安装
-        (18.6, "silicon\n"),   # hostname
-        (20.4, "\n"),          # empty root password
-        (22.2, "down\n"),      # 返回 -> 开始安装
-        (38.0, "\n"),          # done page -> power off
+        (2.0, "silicrab-install\n"),
+        (7.0, "\n"),           # welcome -> continue
+        (9.0, "\n"),           # target menu -> disk
+        (11.0, "\n"),          # disk list -> first disk
+        (13.0, "down\n"),      # 取消 -> 擦除并安装
+        (15.5, "silicon\n"),   # hostname
+        (18.0, "\n"),          # empty root password
+        (20.0, "down\n"),      # 返回 -> 开始安装
     ]
     frames = os.path.join(a.out, "install")
-    n = record(q, frames, a.duration, script)
+    n = record(q, frames, a.duration, script, serial=serial, stop_when="install finished")
     try:
         q.cmd("quit")
     except SystemExit:
@@ -170,19 +215,26 @@ def phase_boot(a):
     qmp = os.path.join(a.out, "boot.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
-    proc = run_qemu(a, qmp, "", "", "", a.disk)
+    serial = os.path.join(a.out, "boot.serial")
+    if os.path.exists(serial):
+        os.unlink(serial)
+    proc = run_qemu(a, qmp, "", "", "", a.disk, serial)
     q = QMP(qmp)
     # GRUB picks the first entry after its timeout; the installed system's own
     # init then announces itself, and a shell shows what actually landed on the
     # disk.
+    # Boot screen from the first frame: GRUB's menu, the kernel, init, then the
+    # shell. The clock here is absolute because the prompt appears at whatever
+    # speed the emulated CPU manages; the commands are late enough to land after
+    # it and harmless if they do not.
     script = [
-        (16.0, "\n"),
-        (17.5, "cat /etc/hostname\n"),
-        (20.0, "uname -r\n"),
-        (22.5, "ls /boot\n"),
+        (28.0, "cat /etc/hostname\n"),
+        (32.0, "uname -r\n"),
+        (36.0, "ls /boot\n"),
+        (40.0, "mount | head -3\n"),
     ]
     frames = os.path.join(a.out, "boot")
-    n = record(q, frames, a.duration, script)
+    n = record(q, frames, a.duration, script, serial=serial)
     try:
         q.cmd("quit")
     except SystemExit:
@@ -203,7 +255,7 @@ def main():
     a = p.parse_args()
 
     if not a.duration:
-        a.duration = 44.0 if a.phase == "install" else 26.0
+        a.duration = 60.0 if a.phase == "install" else 48.0
     os.makedirs(a.out, exist_ok=True)
     out = phase_install(a) if a.phase == "install" else phase_boot(a)
     print("wrote", out, os.path.getsize(out), "bytes")

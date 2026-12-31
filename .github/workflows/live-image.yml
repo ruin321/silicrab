@@ -63,8 +63,8 @@ jobs:
           # An installed system boots this kernel off a disk, so the disk stack
           # is not optional. Print what the config actually decided and stop here
           # if PCI/mkfs-relevant symbols were dropped by olddefconfig.
-          grep -E '^CONFIG_(PCI|PCI_MSI|ATA|ATA_PIIX|ATA_GENERIC|SATA_AHCI|SCSI|BLK_DEV_SD|EXT2_FS|MSDOS_PARTITION|VIRTIO_BLK|DEVTMPFS)=' "$GITHUB_WORKSPACE/image/out/kernel.config" | sort
-          for sym in PCI ATA ATA_PIIX SCSI BLK_DEV_SD EXT2_FS MSDOS_PARTITION DEVTMPFS; do
+          grep -E '^CONFIG_(PCI|PCI_MSI|ATA|ATA_PIIX|ATA_GENERIC|SATA_AHCI|SCSI|BLK_DEV_SD|EXT2_FS|MSDOS_PARTITION|VIRTIO_BLK|DEVTMPFS|VT_CONSOLE|VGA_CONSOLE|KEYBOARD_ATKBD|SERIO_I8042)=' "$GITHUB_WORKSPACE/image/out/kernel.config" | sort
+          for sym in PCI ATA ATA_PIIX SCSI BLK_DEV_SD EXT2_FS MSDOS_PARTITION DEVTMPFS VT_CONSOLE VGA_CONSOLE KEYBOARD_ATKBD SERIO_I8042; do
             grep -q "^CONFIG_$sym=y" "$GITHUB_WORKSPACE/image/out/kernel.config" || { echo "kernel config lost CONFIG_$sym"; grep -i "$sym" "$GITHUB_WORKSPACE/image/out/kernel.config"; exit 1; }
           done
 
