@@ -108,12 +108,15 @@ s.send(b"\x15")
 
 # 4. ctrl-c abandons the line but keeps the shell alive
 mark = len(s.out)
-s.send(b"echo should-not-run", wait=0.2)
-s.send(b"\x03")
+s.send(b"echo should-not-run", wait=0.35)
+s.send(b"\x03", wait=0.35)
 alive = s.send(b"echo still-here\r")
-check("ctrl-c abandons the line", b"should-not-run\r\n" not in alive[mark:] and b"^C" in alive[mark:])
-check("ctrl-c keeps the shell running", b"still-here" in alive)
+tail = alive[mark:]
+check("ctrl-c abandons the line", b"should-not-run\r\n" not in tail, repr(tail[-160:]))
+check("ctrl-c marks the abandoned line", b"^C" in tail, repr(tail[-160:]))
+check("ctrl-c keeps the shell running", b"still-here" in tail, repr(tail[-160:]))
 
+s.send(b"\x15")   # leave an empty line so the exit lands on its own
 check("exit closes the shell", s.close())
 
 # 5. ctrl-d on an empty line exits too
