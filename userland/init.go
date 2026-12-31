@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"unsafe"
 	"os"
 	"os/exec"
 	"strings"
@@ -112,10 +113,20 @@ func mountAll() {
 		say(fmt.Sprintf("silicrab init: mount /dev/pts: %v", err))
 	}
 	ensurePtmx()
-	if fi, err := os.Stat("/dev/ptmx"); err == nil {
-		say(fmt.Sprintf("silicrab init: /dev/ptmx ready (%s)", fi.Mode()))
+	if err := ptyUsable(); err != nil {
+		// a devpts someone mounted before us can carry a ptmx we cannot use
+		// (ptmxmode 0000). devpts instances stack, so put a usable one on top.
+		say(fmt.Sprintf("silicrab init: /dev/ptmx not usable (%v), restacking devpts", err))
+		if e := syscall.Mount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=0620,ptmxmode=0666"); e != nil {
+			say(fmt.Sprintf("silicrab init: mount /dev/pts (retry): %v", e))
+		}
+		os.Remove("/dev/ptmx")
+		ensurePtmx()
+	}
+	if err := ptyUsable(); err == nil {
+		say("silicrab init: /dev/ptmx ready, pty logins work")
 	} else {
-		say(fmt.Sprintf("silicrab init: no /dev/ptmx: %v (pty logins will not work)", err))
+		say(fmt.Sprintf("silicrab init: no usable /dev/ptmx: %v (droidspaces enter will fail)", err))
 	}
 	os.MkdirAll("/dev/shm", 0755)
 	_ = syscall.Mount("tmpfs", "/dev/shm", "tmpfs", 0, "mode=1777")
@@ -151,6 +162,35 @@ func ensureDevNodes() {
 }
 
 // ensurePtmx makes sure /dev/ptmx exists, which is what openpty() opens.
+// ptyUsable does what openpty() does: open /dev/ptmx, unlock it, ask for a
+// slave number, open that slave. A node that merely exists but cannot hand out
+// a pty (ptmxmode 0000, wrong major/minor) fails here rather than in
+// droidspaces' enter half a minute later.
+func ptyUsable() error {
+	const (
+		tiocgptn   = 0x80045430 // _IOR('T', 0x30, int)
+		tiocsptlck = 0x40045431 // _IOW('T', 0x31, int)
+	)
+	fd, err := syscall.Open("/dev/ptmx", syscall.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	var zero, n int32
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), tiocsptlck, uintptr(unsafe.Pointer(&zero))); e != 0 {
+		return e
+	}
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), tiocgptn, uintptr(unsafe.Pointer(&n))); e != 0 {
+		return e
+	}
+	slave, err := syscall.Open(fmt.Sprintf("/dev/pts/%d", n), syscall.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return err
+	}
+	syscall.Close(slave)
+	return nil
+}
+
 func ensurePtmx() {
 	if _, err := os.Stat("/dev/ptmx"); err == nil {
 		return
