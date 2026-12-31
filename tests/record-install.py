@@ -290,7 +290,7 @@ def phase_install(a):
         (9.0, "\r"),                      # welcome -> continue
         (13.0, "\r"),                     # target list -> disk
         (17.0, "\r"),                     # disk list -> first disk
-        (21.0, "\x1b[B\r"),               # cancel -> erase and install
+        (21.0, "down\r"),                 # cancel -> erase and install
         (26.0, "silicon\r"),              # hostname
         (31.0, "\r"),                     # empty root password
         (35.0, "\x1b[B\r"),              # back -> start installing

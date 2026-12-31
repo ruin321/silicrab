@@ -89,7 +89,6 @@ func interactive(cfg installConfig) int {
 		grey + "boot    " + reset + "GRUB (shipped in this image)",
 	}, grey)
 	s.blank()
-	s.body(grey + "Enter  continue    Esc  quit" + reset)
 	switch readKey() {
 	case keyEsc:
 		return 1
@@ -221,7 +220,7 @@ func diskFlow(s *Screen, cfg installConfig) int {
 
 	s.clearBody()
 	s.frame("Confirm", "step 2/4", "")
-	s.body("%sAbout to erase %s(%s)%s", red, d.Dev, humanSize(d.Size), reset)
+	s.body("%sAbout to erase %s (%s)%s", red, d.Dev, humanSize(d.Size), reset)
 	s.blank()
 	if has, detail := readMBR(d.Dev); has {
 		s.body("%sThe disk already carries a partition table:%s", red, reset)
