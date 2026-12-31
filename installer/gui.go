@@ -171,11 +171,42 @@ func (g *guiApp) chrome(title, subtitle, footer string) {
 	cv.StrokeRect(x, y, w, h, 16, colLine)
 	cv.Text(x+40, y+34, sizeDisp, title, colInk)
 	if subtitle != "" {
-		cv.Text(x+40, y+34+cv.LineHeight(sizeDisp)-4, sizeBody, subtitle, colBody)
+		// A subtitle that runs off the card looks like a bug, not a design: wrap
+		// it instead of letting it be cut at the screen edge.
+		g.wrapped(x+40, y+34+cv.LineHeight(sizeDisp)+2, sizeBody, subtitle, colBody, w-80, 2)
 	}
 	if footer != "" {
 		cv.Text(x+40, y+h-46, sizeSmall, footer, colDim)
 	}
+}
+
+// wrapped draws s broken at spaces inside maxw and returns how many lines it
+// used, so a long line never leaves the card.
+func (g *guiApp) wrapped(x, y, size int, s string, col Color, maxw, maxLines int) int {
+	cv := g.cv
+	lh := cv.LineHeight(size) + 6
+	line, n := "", 0
+	for _, word := range strings.Fields(s) {
+		try := word
+		if line != "" {
+			try = line + " " + word
+		}
+		if TextWidth(size, try) > maxw && line != "" {
+			cv.Text(x, y+n*lh, size, line, col)
+			n++
+			if n >= maxLines {
+				return n
+			}
+			line = word
+			continue
+		}
+		line = try
+	}
+	if line != "" && n < maxLines {
+		cv.Text(x, y+n*lh, size, line, col)
+		n++
+	}
+	return n
 }
 
 func (g *guiApp) stepIndex() int {

@@ -158,6 +158,16 @@ def main():
                     save_png(shot, os.path.join(a.out, "gui%d.png" % k))
                     time.sleep(0.6)
                 print("  wrote gui0..2.png")
+                # Two more screens: Enter on Welcome goes to Target, Enter on
+                # Target to Disk. Stopping there keeps the installer away from
+                # anything that erases a disk.
+                for idx in (1, 2):
+                    q.cmd("send-key", keys=[{"type": "qcode", "data": "ret"}])
+                    time.sleep(1.5)
+                    pp = os.path.join(a.out, "page%d.ppm" % idx)
+                    q.cmd("screendump", filename=pp)
+                    save_png(pp, os.path.join(a.out, "page%d.png" % idx))
+                    print("  wrote page%d.png" % idx)
                 break
             time.sleep(a.every)
         # Whatever happened, the last frame is worth keeping as a PNG.
