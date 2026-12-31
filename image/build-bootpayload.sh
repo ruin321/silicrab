@@ -51,7 +51,7 @@ EOF
 grub-mkimage -O i386-pc -o "$out/core.img" \
     -p '(hd0,msdos1)/boot/grub' \
     -c "$embed" \
-    biosdisk part_msdos ext2 normal linux configfile echo test script ls cat
+    biosdisk part_msdos ext2 normal linux configfile echo test ls cat
 rm -f "$embed"
 
 install -m644 "$moduledir/boot.img" "$out/boot.img"
