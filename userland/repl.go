@@ -177,8 +177,12 @@ func (t *term) readKey() (keyEvent, error) {
 		return keyEvent{code: keyCtrlF}, nil
 	case c == 0x0b:
 		return keyEvent{code: keyCtrlK}, nil
+	case c == 0x0e: // ctrl-n: next history line, for hands that live on the home row
+		return keyEvent{code: keyDown}, nil
 	case c == 0x0c:
 		return keyEvent{code: keyCtrlL}, nil
+	case c == 0x10: // ctrl-p: previous history line
+		return keyEvent{code: keyUp}, nil
 	case c == 0x14:
 		return keyEvent{code: keyCtrlT}, nil
 	case c == 0x15:
