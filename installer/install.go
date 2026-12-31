@@ -271,10 +271,8 @@ func extractRootfs(tarball, dst string, progress func(name string, pct int)) err
 		if name == "" || name == "." {
 			continue
 		}
-		// Refuse anything that tries to climb out of the target.
-		clean := filepath.Clean("/" + name)
-		target := filepath.Join(dst, clean)
-		if !strings.HasPrefix(target, filepath.Clean(dst)+string(os.PathSeparator)) && target != filepath.Clean(dst) {
+		target := cleanTarget(dst, name)
+		if target == "" {
 			continue
 		}
 		switch hdr.Typeflag {
@@ -346,6 +344,22 @@ func extractRootfs(tarball, dst string, progress func(name string, pct int)) err
 		progress("done", 100)
 	}
 	return nil
+}
+
+// cleanTarget maps a tar entry name into dst and refuses anything that would
+// end up outside it. The leading slash flattens "..", so an entry can never
+// climb out even before the prefix check.
+func cleanTarget(dst, name string) string {
+	clean := filepath.Clean("/" + strings.TrimPrefix(name, "./"))
+	target := filepath.Join(dst, clean)
+	root := filepath.Clean(dst)
+	if target == root {
+		return target
+	}
+	if !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+		return ""
+	}
+	return target
 }
 
 // --- writing the installed system's config ---------------------------------

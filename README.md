@@ -191,14 +191,32 @@ ISO（`silicrab-live-0.1.iso`，13 MB，BIOS + UEFI 可引导）也可以直接�
 
 进去后 `scrab install -y suite` 会通过依赖解析装进 `helloapp`，`helloapp` 直接可跑。还没有 libc，所以 demo 包是静态链接的——共享库要等 LFS 线的 glibc。
 
+## 安装到磁盘
+
+live 镜像里带 `install`（真身 `/sbin/silicrab-install`）：全屏向导，选目标（磁盘 / 容器）→ 确认 → 主机名与 root 密码 → 进度 → 完成。整个安装只用这条流水线自己的零件：
+
+1. 写 MBR：单分区，从 LBA 2048 起（前面 1 MB 留给 GRUB 的 second stage），类型 0x83
+2. 写引导：`boot.img` 的前 440 字节进 MBR，`core.img` 进 LBA 1——两个二进制来自 ISO 用的同一份 GRUB（`image/build-bootpayload.sh` 在构建时用 `grub-mkimage` 生成，prefix 固定为 `(hd0,msdos1)/boot/grub`）
+3. 格式化：调 `sx mkfs.ext2`（自研格式化器，`e2fsck -fn` 在 64M/512M/2G/8G/32G 上零错误）
+4. 解包 rootfs 到新分区，写 `/etc/hostname`、`/etc/shadow`、`/etc/fstab`、`/boot/grub/grub.cfg`，把内核拷到 `/boot/bzImage`，`/sbin/init -> /bin/sx`
+
+装完拔掉介质重启即可，不再需要安装盘。自动化与容器装法：
+
+```sh
+silicrab-install --auto /dev/sda --hostname silicon --yes
+silicrab-install --container /root/silicrab-rootfs      # 给 Droidspaces 用的 rootfs 目录
+```
+
+没有做的：自定义分区表、UEFI 引导（GRUB 的 EFI 路径要先有 FAT 分区，目前还没有 FAT 格式化能力）。
+
 ## 自己的用户空间：sx
 
-`userland/` 是发行版的用户空间：**一个静态 Go 二进制**，里面是 shell、PID 1 的 init 和 55 个命令。0.1 的 `/bin/sh`、`/bin/ls`、`/sbin/init` 全都是指向 `/bin/sx` 的符号链接，busybox 已经被踢出局。
+`userland/` 是发行版的用户空间：**一个静态 Go 二进制**，里面是 shell、PID 1 的 init、`mkfs.ext2` 和 59 个命令。0.1 的 `/bin/sh`、`/bin/ls`、`/sbin/init` 全都是指向 `/bin/sx` 的符号链接，busybox 已经被踢出局。
 
 ```sh
 sx                      # 交互 shell
 sx sh -c 'ls / | head'
-sx --applets            # 55 个命令：ls cat cp mv rm grep sort find stat ps df …
+sx --applets            # 59 个命令：ls cat cp mv rm grep sort find stat ps df …
 ```
 
 shell 是词法 + 递归下降语法树 + 执行器：引号与转义、`$VAR` `${VAR}` `$?` `$#` `$@` `$(命令替换)`、glob、管道、`<` `>` `>>` `2>` `>&N`、heredoc（`<<EOF` / `<<'EOF'`）、`;` `&&` `||` `&`、变量赋值、`if/elif/else`、`while/until`、`for`、`case`、函数与 `return`、`break/continue`、`shift`、`{ }`/`( )`，内建 `cd exit export unset set pwd echo type umask . source break continue return shift jobs wait read : eval exec`。变量在**运行时**展开（`x=5; echo $x` 得到 5）。还没做：算术 `$(( ))`、`[[ ]]`、`fg/bg`、`trap`。
