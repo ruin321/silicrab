@@ -7,6 +7,7 @@ import (
 	"unsafe"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -145,11 +146,67 @@ func ensureDevNodes() {
 			}
 			os.Chmod(path, 0666)
 		}
+		// Block devices exist as oracle entries in sysfs but do not appear in
+		// a fresh tmpfs /dev; without them mkfs and an installer have nothing
+		// to open, even though /proc/partitions lists the disk.
+		for _, b := range scanBlockNodes() {
+			path := "/dev/" + b.name
+			if err := syscall.Mknod(path, syscall.S_IFBLK|0600, int(mkdev(b.major, b.minor))); err != nil && err != syscall.EEXIST {
+				say(fmt.Sprintf("silicrab init: mknod %s: %v", path, err))
+			}
+		}
 		os.Symlink("/proc/self/fd", "/dev/fd")
 		os.Symlink("/proc/self/fd/0", "/dev/stdin")
 		os.Symlink("/proc/self/fd/1", "/dev/stdout")
 		os.Symlink("/proc/self/fd/2", "/dev/stderr")
 	}
+}
+
+// scanBlockNodes reads the majors and minors of every disk and partition the
+// kernel knows from sysfs, so /dev gets a node for each without anything being
+// guessed.
+func scanBlockNodes() []struct {
+	name         string
+	major, minor uint32
+} {
+	var out []struct {
+		name         string
+		major, minor uint32
+	}
+	disks, err := os.ReadDir("/sys/block")
+	if err != nil {
+		return nil
+	}
+	add := func(name, nr string) {
+		parts := strings.SplitN(strings.TrimSpace(nr), ":", 2)
+		if len(parts) != 2 {
+			return
+		}
+		mj, err1 := strconv.ParseUint(parts[0], 10, 32)
+		mn, err2 := strconv.ParseUint(parts[1], 10, 32)
+		if err1 != nil || err2 != nil {
+			return
+		}
+		out = append(out, struct {
+			name         string
+			major, minor uint32
+		}{name, uint32(mj), uint32(mn)})
+	}
+	for _, d := range disks {
+		if b, err := os.ReadFile("/sys/block/" + d.Name() + "/dev"); err == nil {
+			add(d.Name(), string(b))
+		}
+		subs, err := os.ReadDir("/sys/block/" + d.Name())
+		if err != nil {
+			continue
+		}
+		for _, sub := range subs {
+			if b, err := os.ReadFile("/sys/block/" + d.Name() + "/" + sub.Name() + "/dev"); err == nil {
+				add(sub.Name(), string(b))
+			}
+		}
+	}
+	return out
 }
 
 // ensurePtmx makes sure /dev/ptmx exists, which is what openpty() opens.

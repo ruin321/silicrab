@@ -81,6 +81,76 @@ func readIntFile(p string) int64 {
 	return v
 }
 
+// devNumber encodes a major/minor pair the way the kernel wants it in dev_t:
+// major in the low 12 bits after a shift of 8, then the low 8 bits of minor,
+// and the rest of minor above bit 20. syscall.Mknod takes this as an int.
+func devNumber(major, minor uint32) int {
+	return int(major&0xfff)<<8 | int(minor&0xff) | int((minor&^0xff)<<12)
+}
+
+func parseDevNr(s string) (major, minor uint32, ok bool) {
+	parts := strings.SplitN(s, ":", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	mj, err1 := strconv.ParseUint(strings.TrimSpace(parts[0]), 10, 32)
+	mn, err2 := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 32)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return uint32(mj), uint32(mn), true
+}
+
+func listDev() string {
+	entries, err := os.ReadDir("/dev")
+	if err != nil {
+		return "unreadable (" + err.Error() + ")"
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) == 0 {
+		return "nothing"
+	}
+	return strings.Join(names, ",")
+}
+
+// ensureDeviceNode makes /dev/<disk> openable before anything tries to write
+// the partition table. An initramfs /dev is an empty cpio directory unless
+// devtmpfs got mounted over it, and even a tmpfs /dev has no block nodes for
+// disks that were probed later, so the node is made from the majors and
+// minors sysfs reports rather than guessed. Every failure names what /dev
+// actually holds: "no such file or directory" out of open() cannot tell a
+// missing node from a symlink to nothing or a node for an absent device.
+func ensureDeviceNode(dev string) error {
+	name := filepath.Base(dev)
+	if fi, err := os.Lstat(dev); err == nil {
+		if fi.Mode()&os.ModeDevice == 0 {
+			return fmt.Errorf("%s exists but is not a device node (mode %s)", dev, fi.Mode())
+		}
+		if _, err := os.OpenFile(dev, os.O_RDONLY, 0); err != nil {
+			return fmt.Errorf("%s exists but will not open: %v (/dev holds: %s)", dev, err, listDev())
+		}
+		return nil
+	}
+	raw, err := os.ReadFile("/sys/class/block/" + name + "/dev")
+	if err != nil {
+		return fmt.Errorf("%s is missing and /sys/class/block/%s/dev is unreadable (%v); /dev holds: %s", dev, name, err, listDev())
+	}
+	major, minor, ok := parseDevNr(string(raw))
+	if !ok {
+		return fmt.Errorf("/sys/class/block/%s/dev said %q, which is not major:minor", name, strings.TrimSpace(string(raw)))
+	}
+	if err := syscall.Mknod(dev, syscall.S_IFBLK|0600, devNumber(major, minor)); err != nil {
+		return fmt.Errorf("mknod %s (%d:%d): %v (/dev holds: %s)", dev, major, minor, err, listDev())
+	}
+	if _, err := os.OpenFile(dev, os.O_RDONLY, 0); err != nil {
+		return fmt.Errorf("%s was created as %d:%d but will not open: %v", dev, major, minor, err)
+	}
+	return nil
+}
+
 func humanSize(n int64) string {
 	const unit = 1024
 	if n < unit {
