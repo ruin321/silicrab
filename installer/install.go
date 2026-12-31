@@ -493,20 +493,36 @@ func finishInstall(root string, cfg installConfig, disk bool, rootSpec string, l
 		log(false, "copying kernel: "+err.Error())
 	}
 
-	uuid := strings.TrimPrefix(rootSpec, "UUID=")
+	// GRUB passes the kernel command line straight to a kernel that has no
+	// initramfs, and such a kernel only understands a device name such as
+	// /dev/sda1: root=UUID= needs a udev-style resolver the installed system
+	// does not carry yet. /etc/fstab keeps the UUID, which is what mount reads.
+	partDev := ""
+	if disk {
+		partDev = partNameName(rootSpec)
+	}
 	cfgText := "set default=0\nset timeout=3\n\n" +
 		"menuentry \"Silicrab Linux 0.1 (SiC)\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
 		"    set root=(hd0,msdos1)\n" +
-		"    linux /boot/bzImage root=UUID=" + uuid + " rw rootfstype=ext2 console=tty0 console=ttyS0,115200 quiet\n" +
+		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=tty0 console=ttyS0,115200 quiet\n" +
 		"}\n\n" +
 		"menuentry \"Silicrab Linux 0.1 (SiC) - serial console\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
 		"    set root=(hd0,msdos1)\n" +
-		"    linux /boot/bzImage root=UUID=" + uuid + " rw rootfstype=ext2 console=ttyS0,115200 quiet\n" +
+		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200 quiet\n" +
 		"}\n"
 	log(true, "writing /boot/grub/grub.cfg")
 	writeFile(filepath.Join(root, "boot/grub/grub.cfg"), cfgText, 0o644)
+}
+
+// partNameName is where the installed system's root partition lives, as a
+// device name the kernel can resolve without an initramfs.
+func partNameName(rootSpec string) string {
+	if strings.HasPrefix(rootSpec, "DISK=") {
+		return strings.TrimPrefix(rootSpec, "DISK=") + "1"
+	}
+	return "/dev/sda1"
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {
