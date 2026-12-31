@@ -501,16 +501,16 @@ func finishInstall(root string, cfg installConfig, disk bool, rootSpec string, l
 	if disk {
 		partDev = partNameName(rootSpec)
 	}
-	cfgText := "set default=0\nset timeout=3\n\n" +
+	cfgText := "set default=0\nset timeout=0\n\n" +
 		"menuentry \"Silicrab Linux 0.1 (SiC)\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
 		"    set root=(hd0,msdos1)\n" +
-		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200 console=tty0 quiet\n" +
+		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200 console=tty0\n" +
 		"}\n\n" +
 		"menuentry \"Silicrab Linux 0.1 (SiC) - serial console\" {\n" +
 		"    insmod part_msdos\n    insmod ext2\n" +
 		"    set root=(hd0,msdos1)\n" +
-		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200 quiet\n" +
+		"    linux /boot/bzImage root=" + partDev + " rw rootfstype=ext2 console=ttyS0,115200\n" +
 		"}\n"
 	log(true, "writing /boot/grub/grub.cfg")
 	writeFile(filepath.Join(root, "boot/grub/grub.cfg"), cfgText, 0o644)

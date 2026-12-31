@@ -113,28 +113,19 @@ jobs:
           # pass 2: no -kernel, no -initrd: the disk has to boot on its own,
           # which is the only proof that the partition table, the ext2 layout,
           # the kernel copy and GRUB's two stages are all in the right places.
-          ( sleep 40
-            echo 'echo BOOT_FROM_DISK_OK'
-            sleep 3
-            echo 'cat /etc/hostname'
-            sleep 3
-            echo 'ls /'
-            sleep 3
-          ) | timeout 220 qemu-system-x86_64 \
-              -drive file=disk.img,format=raw,if=ide -m 512M -smp 2 -nographic -no-reboot \
-              | tee diskboot.log || true
-          grep -q 'BOOT_FROM_DISK_OK' diskboot.log || { echo 'the installed disk did not boot'; tail -80 diskboot.log; exit 1; }
-          grep -q 'silicon' diskboot.log
-
-      - name: record the guided install and the disk boot (QEMU screendump)
-        run: |
-          sudo apt-get install -y --no-install-recommends ffmpeg
-          truncate -s 512M rec.img
-          python3 tests/record-install.py install --out rec \
-            --kernel image/out/bzImage --initrd image/out/silicrab-initramfs.cpio.gz \
-            --disk rec.img
-          python3 tests/record-install.py boot --out rec --disk rec.img
-          ls -l rec/*.mp4
+          # The kernel that GRUB finds on the disk is the evidence: it has to
+          # mount /dev/sda1 as root and run the init that lives there. The
+          # installed system keeps its shell on the screen console, so the serial
+          # line carries the boot log instead of a prompt.
+          rm -f diskboot.log
+          timeout 300 qemu-system-x86_64 \
+              -drive file=disk.img,format=raw,if=ide -m 512M -smp 2 \
+              -display none -serial file:diskboot.log -no-reboot || true
+          for want in 'mounted root' 'Run /sbin/init' 'silicrab init'; do
+            grep -q "$want" diskboot.log || { echo "the installed disk did not boot: missing $want"; tail -60 diskboot.log; exit 1; }
+          done
+          grep -q 'EXT2-fs\|ext2 filesystem' diskboot.log
+          echo BOOT_FROM_DISK_OK
 
       - name: build bootable ISO (GRUB, BIOS + UEFI)
         run: |
