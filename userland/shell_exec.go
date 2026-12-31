@@ -49,8 +49,17 @@ func cmdShell(args []string) int {
 
 	command := ""
 	script := ""
+	var post []string
 	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
+		a := args[i]
+		// everything after the script name (or after -c CMD) belongs to the
+		// script, even when it looks like an option: `sh script.sh --install x`
+		// must give the script --install, not swallow it here
+		if script != "" || command != "" {
+			post = append(post, a)
+			continue
+		}
+		switch {
 		case a == "-c" && i+1 < len(args):
 			command = args[i+1]
 			i++
@@ -61,27 +70,19 @@ func cmdShell(args []string) int {
 		case strings.HasPrefix(a, "-") && len(a) > 1:
 			// ignore -e/-x and friends
 		default:
-			if script == "" {
-				script = a
-			} else {
-				sh.args = append(sh.args, a)
-			}
+			script = a
 		}
 	}
 
 	if command != "" {
-		if len(args) > 0 {
-			// `sh -c cmd name arg...`: the first word after the command is $0
-			for j, a := range args {
-				if a == "-c" && j+1 < len(args) {
-					sh.args = append([]string{}, args[j+2:]...)
-					break
-				}
-			}
+		// `sh -c cmd name arg...`: the first word after the command is $0
+		if len(post) > 0 {
+			sh.args = append([]string{}, post[1:]...)
 		}
 		return sh.runString(command)
 	}
 	if script != "" {
+		sh.args = post
 		return sh.runFile(script)
 	}
 	if isTTY(os.Stdin) {

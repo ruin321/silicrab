@@ -610,8 +610,13 @@ func shimSystemd(cfg *Config, tool string, args []string) error {
 		fmt.Println("policy-rc.d denied execution of start.")
 		return nil
 	}
+	// systemctl is often called with global options first: `systemctl --quiet
+	// is-enabled foo`. Skip them instead of mistaking one for the verb.
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") && len(args[0]) > 1 {
+		args = args[1:]
+	}
 	if len(args) == 0 {
-		return fmt.Errorf("systemctl: no verb")
+		return nil
 	}
 	verb := args[0]
 	targets := args[1:]
@@ -619,7 +624,11 @@ func shimSystemd(cfg *Config, tool string, args []string) error {
 	case "daemon-reload", "daemon-reexec", "enable", "disable", "preset", "mask", "unmask",
 		"start", "stop", "restart", "try-restart", "reload", "status", "is-enabled", "is-active":
 	default:
-		return fmt.Errorf("systemctl %s: not supported in a chroot shim", verb)
+		// No init here, so verbs a running systemd would answer (update-state,
+		// kill, show, ...) cannot be honoured; say so once and let the
+		// maintainer script continue, which is what Debian's chroot policy does.
+		fmt.Fprintf(os.Stderr, "note: systemctl %s: no systemd in this container, skipped\n", verb)
+		return nil
 	}
 	switch verb {
 	case "enable", "disable", "mask", "unmask":

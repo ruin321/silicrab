@@ -441,7 +441,7 @@ var shimTools = []string{
 
 // ensureForeignTools installs the shim set into a root, once.
 func ensureForeignTools(cfg *Config) error {
-	self, err := os.Executable()
+	self, err := selfPath()
 	if err != nil {
 		return err
 	}
@@ -590,4 +590,31 @@ func ensureShims(cfg *Config) (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// selfPath locates the running scrab binary for the copy that maintainer
+// scripts get to call. os.Executable() reads /proc/self/exe, which a root
+// without /proc (a minimal initramfs, a chroot nobody mounted proc in) does
+// not have; argv[0] answers there as long as we can find it in PATH.
+func selfPath() (string, error) {
+	if p, err := os.Executable(); err == nil {
+		return p, nil
+	}
+	a := os.Args[0]
+	if a != "" && !strings.Contains(a, "/") {
+		if p, err := exec.LookPath(a); err == nil {
+			a = p
+		}
+	}
+	if a == "" {
+		return "", fmt.Errorf("cannot find my own binary: /proc is not mounted and argv[0] is empty")
+	}
+	abs, err := filepath.Abs(a)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return "", fmt.Errorf("cannot find my own binary: %w", err)
+	}
+	return abs, nil
 }

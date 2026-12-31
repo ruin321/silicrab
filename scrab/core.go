@@ -201,6 +201,29 @@ func (p *Plan) satisfies(dep DepSpec) bool {
 	return dep.Satisfies(e.Pkg.Ver().String())
 }
 
+// providesSpec reports whether a package already in the plan supplies this
+// dependency name through Provides: (awk is satisfied by mawk, debconf by
+// debconf-2.0, and so on). Satisfying it only by package name would reject
+// every virtual dependency in a foreign repository.
+func (p *Plan) providesSpec(dep DepSpec) bool {
+	for _, e := range p.Entries {
+		for _, pr := range e.Pkg.Provides {
+			ps := ParseDepSpec(pr)
+			if ps.Name != dep.Name {
+				continue
+			}
+			ver := e.Pkg.Ver().String()
+			if ps.Ver != "" {
+				ver = ps.Ver
+			}
+			if dep.Satisfies(ver) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Resolve builds an ordered install plan for the given targets.
 func (s *Solver) Resolve(targets []string, force, upgradeMode bool) (*Plan, error) {
 	plan := newPlan()
@@ -217,7 +240,7 @@ func (s *Solver) Resolve(targets []string, force, upgradeMode bool) (*Plan, erro
 		visiting[c.pkg.Name] = true
 		for _, d := range c.pkg.Depends {
 			spec := ParseDepSpec(d)
-			if s.installedSatisfies(spec) || plan.satisfies(spec) {
+			if s.installedSatisfies(spec) || plan.satisfies(spec) || plan.providesSpec(spec) {
 				continue
 			}
 			dc, ok := s.Find(spec)
@@ -286,7 +309,7 @@ func (s *Solver) Resolve(targets []string, force, upgradeMode bool) (*Plan, erro
 	for _, e := range plan.Entries {
 		for _, d := range e.Pkg.Depends {
 			spec := ParseDepSpec(d)
-			if plan.satisfies(spec) || s.installedSatisfies(spec) || containsStr(plan.provided, spec.Name) {
+			if plan.satisfies(spec) || plan.providesSpec(spec) || s.installedSatisfies(spec) || containsStr(plan.provided, spec.Name) {
 				continue
 			}
 			return nil, fmt.Errorf("%s: unresolved dependency %q after solving", e.Pkg.Name, d)
@@ -339,7 +362,14 @@ func (s *Solver) download(p *Package) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("repository %q is not configured", p.RepoName)
 	}
-	url := urlJoin(repo.URL, p.Filename)
+	baseURL := repo.URL
+	if repo.IsDeb() {
+		// sync may have followed the architecture to ubuntu-ports; the
+		// Filename paths inside the index are relative to that same tree, so
+		// the download has to land on the same base or every arm64 deb 404s.
+		baseURL = ubuntuPortsBase(baseURL, debArchOf(s.cfg.Arch))
+	}
+	url := urlJoin(baseURL, p.Filename)
 	info("downloading %s from %s", p.Filename, repo.Name)
 	if err := fetchTo(url, dest); err != nil {
 		return "", err

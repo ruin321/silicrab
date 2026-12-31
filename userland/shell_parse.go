@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -92,13 +93,22 @@ var reserved = map[string]bool{
 }
 
 type parser struct {
-	lx  *lexer
-	buf []token
-	sh  *shell
+	lx    *lexer
+	buf   []token
+	sh    *shell
+	trace bool
+}
+
+// tracef explains the parse tree only when SX_TRACE=1, so a script that breaks
+// the parser can be read line by line instead of guessed at.
+func (p *parser) tracef(format string, args ...interface{}) {
+	if p.trace {
+		fmt.Fprintf(os.Stderr, "parse: "+format+"\n", args...)
+	}
 }
 
 func newParser(src string, sh *shell) *parser {
-	return &parser{lx: newLexer(src, sh), sh: sh}
+	return &parser{lx: newLexer(src, sh), sh: sh, trace: os.Getenv("SX_TRACE") != ""}
 }
 
 func (p *parser) fill(n int) {
@@ -141,7 +151,7 @@ func (p *parser) expectWord(w string) error {
 	p.skipNewlines()
 	t := p.at(0)
 	if !isWord(t, w) {
-		return fmt.Errorf("expected %q, got %q", w, tokenText(t))
+		return fmt.Errorf("expected %q, got %q at line %d", w, tokenText(t), t.line)
 	}
 	p.shift()
 	return nil
@@ -166,7 +176,7 @@ func (p *parser) parseProgram() (*listNode, error) {
 		return nil, err
 	}
 	if t := p.at(0); t.kind != tkEOF {
-		return nil, fmt.Errorf("unexpected %q", tokenText(t))
+		return nil, fmt.Errorf("unexpected %q near line %d", tokenText(t), t.line)
 	}
 	return lst, nil
 }
@@ -220,7 +230,7 @@ func (p *parser) parseList(stops map[string]bool) (*listNode, error) {
 		case t.kind == tkWord && stops[t.text]:
 			return out, nil
 		default:
-			return nil, fmt.Errorf("unexpected %q", tokenText(t))
+			return nil, fmt.Errorf("unexpected %q near line %d", tokenText(t), t.line)
 		}
 	}
 }
@@ -332,7 +342,7 @@ func (p *parser) parseCommand() (*cmdNode, error) {
 			return wrapCompound(&braceNode{body: body}, redirs), err
 		}
 		if t.text == "}" || t.text == ")" || t.text == "done" || t.text == "fi" || t.text == "esac" || t.text == "then" || t.text == "else" || t.text == "elif" || t.text == "in" || t.text == "do" {
-			return nil, fmt.Errorf("unexpected %q", t.text)
+			return nil, fmt.Errorf("unexpected %q near line %d", t.text, t.line)
 		}
 	}
 	if t.kind == tkOp && t.op == "(" {
@@ -533,7 +543,7 @@ func (p *parser) parseSimple() (*cmdNode, error) {
 			}
 		}
 		if t.kind != tkWord {
-			return nil, fmt.Errorf("unexpected %q", tokenText(t))
+			return nil, fmt.Errorf("unexpected %q near line %d", tokenText(t), t.line)
 		}
 		cmd.words = append(cmd.words, t)
 		p.shift()
@@ -545,6 +555,7 @@ func (p *parser) parseSimple() (*cmdNode, error) {
 }
 
 func (p *parser) parseIf() (node, []redir, error) {
+	p.tracef("if open @%d", p.at(0).line)
 	p.shift() // if
 	n := &ifNode{}
 	cond, err := p.parseList(map[string]bool{"then": true})
@@ -585,6 +596,7 @@ func (p *parser) parseIf() (node, []redir, error) {
 	if err := p.expectWord("fi"); err != nil {
 		return nil, nil, err
 	}
+	p.tracef("if close @%d", p.at(0).line)
 	redirs, err := p.parseRedirs()
 	return n, redirs, err
 }
@@ -610,6 +622,7 @@ func (p *parser) parseLoop(until bool) (node, []redir, error) {
 }
 
 func (p *parser) parseFor() (node, []redir, error) {
+	p.tracef("for open @%d", p.at(0).line)
 	p.shift() // for
 	p.skipNewlines()
 	t := p.at(0)
@@ -670,7 +683,11 @@ func (p *parser) parseCase() (node, []redir, error) {
 			p.shift()
 			break
 		}
-		if t.kind == tkOp && t.op == ")" {
+		// bash allows the optional `(` before a case pattern: (configure)
+		if t.kind == tkOp && t.op == "(" {
+			p.shift()
+		}
+		if t := p.at(0); t.kind == tkOp && t.op == ")" {
 			p.shift()
 		}
 		var pats [][]part

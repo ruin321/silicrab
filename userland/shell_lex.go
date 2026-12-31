@@ -176,6 +176,12 @@ func (l *lexer) lexWord() token {
 						continue
 					}
 				}
+				if ch == '`' {
+					l.pos++
+					addExpr(l.scanBacktick(), true)
+					empty = false
+					continue
+				}
 				if ch == '$' {
 					l.pos++
 					addExpr(l.scanExpr(), true)
@@ -198,6 +204,9 @@ func (l *lexer) lexWord() token {
 		case '$':
 			l.pos++
 			addExpr(l.scanExpr(), false)
+		case '`':
+			l.pos++
+			addExpr(l.scanBacktick(), false)
 		case '~':
 			if len(parts) == 0 {
 				nx := byte(0)
@@ -216,7 +225,7 @@ func (l *lexer) lexWord() token {
 			l.pos++
 		default:
 			start := l.pos
-			for l.pos < len(l.src) && !strings.ContainsRune(" \t\r\n;&|()<>'\"$\\", rune(l.src[l.pos])) {
+			for l.pos < len(l.src) && !strings.ContainsRune(" \t\r\n;&|()<>'\"$\\`", rune(l.src[l.pos])) {
 				l.pos++
 			}
 			addText(l.src[start:l.pos], false)
@@ -232,6 +241,34 @@ done:
 		text += p.text
 	}
 	return token{kind: tkWord, word: parts, text: text, line: line}
+}
+
+// scanBacktick reads a `cmd` substitution; the position is just past the
+// opening backtick. It returns the same "(" + cmd + ")" shape as $(cmd), so the
+// executor can run both with one code path.
+func (l *lexer) scanBacktick() string {
+	var b strings.Builder
+	for l.pos < len(l.src) {
+		c := l.src[l.pos]
+		if c == '`' {
+			l.pos++
+			return "(" + b.String() + ")"
+		}
+		if c == '\\' && l.pos+1 < len(l.src) {
+			nx := l.src[l.pos+1]
+			if nx == '`' || nx == '\\' || nx == '$' {
+				b.WriteByte(nx)
+				l.pos += 2
+				continue
+			}
+		}
+		if c == '\n' {
+			l.line++
+		}
+		b.WriteByte(c)
+		l.pos++
+	}
+	return ""
 }
 
 // scanExpr reads one `$` expression; the position is just past the '$'.
@@ -250,19 +287,8 @@ func (l *lexer) scanExpr() string {
 		l.pos += end + 1
 		return "{" + name + "}"
 	case '(':
-		depth := 0
-		j := l.pos
-		for ; j < len(l.src); j++ {
-			if l.src[j] == '(' {
-				depth++
-			} else if l.src[j] == ')' {
-				depth--
-				if depth == 0 {
-					break
-				}
-			}
-		}
-		if j >= len(l.src) {
+		j := substEnd(l.src, l.pos)
+		if j < 0 {
 			return ""
 		}
 		cmd := l.src[l.pos+1 : j]
@@ -285,6 +311,39 @@ func (l *lexer) scanExpr() string {
 		return ""
 	}
 	return l.src[start:l.pos]
+}
+
+// substEnd finds the index of the ')' that closes the '(' at start, ignoring
+// parens that sit inside quotes: `tr -d ')'` must not end the substitution.
+func substEnd(src string, start int) int {
+	depth := 0
+	for j := start; j < len(src); j++ {
+		switch src[j] {
+		case '\\':
+			j++ // skip the escaped byte, whatever it is
+		case '\'':
+			j++
+			for j < len(src) && src[j] != '\'' {
+				j++
+			}
+		case '"':
+			j++
+			for j < len(src) && src[j] != '"' {
+				if src[j] == '\\' {
+					j++
+				}
+				j++
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 func isAlnum(c byte) bool {
@@ -347,6 +406,29 @@ func (sh *shell) expandParts(parts []part) []string {
 	for _, p := range parts {
 		text := p.text
 		split := p.split
+		if p.expr == "@" || p.expr == "{@}" {
+			// "$@" is the one expansion that yields several fields that are
+			// not re-split: every positional parameter stays one argument.
+			if p.quoted {
+				switch len(sh.args) {
+				case 0:
+					continue
+				case 1:
+					cur.WriteString(sh.args[0])
+					have = true
+					continue
+				}
+				cur.WriteString(sh.args[0])
+				have = true
+				flush()
+				for i := 1; i < len(sh.args)-1; i++ {
+					words = append(words, sh.args[i])
+				}
+				cur.WriteString(sh.args[len(sh.args)-1])
+				have = true
+				continue
+			}
+		}
 		if p.expr != "" {
 			text = sh.evalExpr(p.expr)
 			split = !p.quoted

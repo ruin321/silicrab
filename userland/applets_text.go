@@ -14,8 +14,14 @@ import (
 
 func cmdGrep(args []string) int {
 	ignoreCase, invert, count, lineNo, onlyMatch := false, false, false, false, false
-	var rest []string
-	for _, a := range args {
+	quiet, fixed := false, false
+	var rest, pats []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 && !strings.HasPrefix(a, "--") {
 			for _, c := range a[1:] {
 				switch c {
@@ -29,6 +35,19 @@ func cmdGrep(args []string) int {
 					lineNo = true
 				case 'o':
 					onlyMatch = true
+				case 'q':
+					quiet = true
+				case 'E', 's', 'h', 'H':
+					// extended regexp is what we speak anyway; the rest are cosmetic
+				case 'F':
+					fixed = true
+				case 'e':
+					if i+1 >= len(args) {
+						fmt.Fprintln(os.Stderr, "grep: option requires an argument -- e")
+						return 2
+					}
+					i++
+					pats = append(pats, args[i])
 				default:
 					fmt.Fprintf(os.Stderr, "grep: unknown option -%c\n", c)
 					return 2
@@ -38,11 +57,34 @@ func cmdGrep(args []string) int {
 		}
 		rest = append(rest, a)
 	}
+	if len(pats) > 0 {
+		rest = append(pats, rest...)
+	}
 	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: grep [-ivcno] pattern [file...]")
+		fmt.Fprintln(os.Stderr, "usage: grep [-ivcnoEFqs] pattern [file...]")
 		return 2
 	}
 	pattern := rest[0]
+	npats := len(pats)
+	if npats < 1 {
+		npats = 1
+	}
+	if npats > 1 {
+		quoted := make([]string, 0, npats)
+		for _, p := range rest[:npats] {
+			if fixed {
+				p = regexp.QuoteMeta(p)
+			}
+			quoted = append(quoted, p)
+		}
+		pattern = "(?:" + strings.Join(quoted, "|") + ")"
+		rest = rest[npats:]
+	} else {
+		rest = rest[1:]
+		if fixed {
+			pattern = regexp.QuoteMeta(pattern)
+		}
+	}
 	pat := pattern
 	if ignoreCase {
 		pat = "(?i)" + pat
@@ -53,15 +95,15 @@ func cmdGrep(args []string) int {
 		return 2
 	}
 
-	readers, cleanup, _ := openInputs(rest[1:])
+	readers, cleanup, _ := openInputs(rest)
 	defer cleanup()
 
 	matchedAny := false
-	multi := len(rest) > 2
+	multi := len(rest) > 1
 	for i, r := range readers {
 		name := ""
-		if multi && i < len(rest[1:]) {
-			name = rest[1:][i] + ":"
+		if multi && i < len(rest) {
+			name = rest[i] + ":"
 		}
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -78,6 +120,10 @@ func cmdGrep(args []string) int {
 				continue
 			}
 			hits++
+			if quiet {
+				matchedAny = true
+				return 0
+			}
 			if onlyMatch {
 				for _, m := range re.FindAllString(text, -1) {
 					fmt.Println(name + m)
