@@ -229,53 +229,72 @@ def find_pty(q, label="serial0"):
     raise SystemExit("no serial pty")
 
 
+def serial_tail(fd, timeout):
+    """Read whatever the emulated machine has said so far."""
+    end = time.time() + timeout
+    buf = b""
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if r:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            end = time.time() + timeout
+    return buf
+
+
+def wait_prompt(fd, needle=b"silicrab:/#", limit=300):
+    deadline = time.time() + limit
+    buf = b""
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 1.0)
+        if r:
+            buf += os.read(fd, 65536)
+            if needle in buf:
+                return True
+    return False
+
+
 def phase_install(a):
+    """Record the guided install on the VGA screen.
+
+    Keys travel down the serial line and the menus are drawn on /dev/tty0. Both
+    halves of that matter: the serial line is the only input path that can be
+    driven from outside with a usable clock, and tty0 is the screen, so what the
+    video shows is the screen the installer really painted.
+    """
     qmp = os.path.join(a.out, "install.qmp")
     if os.path.exists(qmp):
         os.unlink(qmp)
-    # console order matters: /dev/console is the last console= given, so the
-    # shell lands on ttyS0. The installer is then started with its stdin on
-    # ttyS0 and its stdout on tty0: the keys travel down the serial line (where
-    # they can be delivered from outside) and the menus are drawn on the VGA
-    # screen, which is what gets recorded.
-    proc = run_qemu(a, qmp, a.kernel, a.initrd,
-                    "console=tty0 console=ttyS0,115200 quiet", a.disk, "pty")
+    proc = run_qemu(a, qmp, a.kernel, a.initrd, "console=ttyS0,115200", a.disk, "pty")
     q = QMP(qmp)
     pty = find_pty(q)
-    print("  serial pty %s" % pty)
+    print("  serial pty %s" % pty, flush=True)
     fd = os.open(pty, os.O_RDWR | os.O_NOCTTY)
-
-    # let the emulated machine finish booting; TCG has no fixed speed, so this
-    # waits for the shell to answer rather than for a wall-clock delay
-    ready = False
-    deadline = time.time() + 180
-    while time.time() < deadline and not ready:
-        time.sleep(3)
-        os.write(fd, b"echo READY\n")
-        buf = b""
-        end = time.time() + 2.0
-        while time.time() < end:
-            r, _, _ = select.select([fd], [], [], 0.4)
-            if r:
-                buf += os.read(fd, 65536)
-        if b"READY" in buf:
-            ready = True
-    if not ready:
-        raise SystemExit("the live image never answered on the serial line")
-
-    os.write(fd, b"silicrab-install </dev/ttyS0 >/dev/tty0 2>&1\n")
+    if not wait_prompt(fd):
+        raise SystemExit("the live image never reached a prompt on the serial line")
+    serial_tail(fd, 0.5)
+    print("  prompt reached, starting the installer", flush=True)
 
     frames = os.path.join(a.out, "install")
+    if os.path.isdir(frames):
+        for f in os.listdir(frames):
+            os.unlink(os.path.join(frames, f))
     os.makedirs(frames, exist_ok=True)
+
+    # the installer keeps its stdin on ttyS0 (keys from here) and paints on tty0
+    os.write(fd, b"silicrab-install </dev/ttyS0 >/dev/tty0 2>&1\n")
+
     start = time.time()
     steps = [
-        (2.0, b"\r"),                      # welcome -> continue
-        (3.6, b"\r"),                      # target menu -> disk
-        (5.2, b"\r"),                      # disk list -> first disk
-        (7.0, b"\x1b[B\r"),                # 取消 -> 擦除并安装
-        (9.0, b"silicon\r"),               # hostname
-        (11.5, b"\r"),                     # empty root password
-        (13.5, b"\x1b[B\r"),               # 返回 -> 开始安装
+        (4.0, b"\r"),                     # welcome -> continue
+        (6.5, b"\r"),                     # target list -> disk
+        (9.0, b"\r"),                     # disk list -> first disk
+        (11.5, b"\x1b[B\r"),              # cancel -> erase and install
+        (14.0, b"silicon\r"),             # hostname
+        (17.0, b"\r"),                    # empty root password
+        (19.5, b"\x1b[B\r"),             # back -> start installing
     ]
     n = 0
     quiet = 0
@@ -290,24 +309,21 @@ def phase_install(a):
         path = os.path.join(frames, "f%05d.ppm" % n)
         q.cmd("screendump", filename=path)
         with open(path, "rb") as fh:
-            sig = hash(fh.read()[600:][::997])
-        if sig == prev:
-            quiet += 1
-        else:
-            quiet = 0
+            sig = hash(fh.read()[600:][::257])
+        quiet = quiet + 1 if sig == prev else 0
         prev = sig
         n += 1
-        # the finished page waits for a keypress, so a screen that has stopped
-        # changing for a while is the end of the run
-        if elapsed > 30.0 and quiet >= 6:
+        # the run ends on the finished page, which waits for a key: a screen
+        # that has stopped changing after the install phase began is the end
+        if elapsed > 45.0 and quiet >= 10:
             break
         time.sleep(1.0 / FPS)
+    print("  install: %d frames, %.0fs" % (n, time.time() - start), flush=True)
     try:
         q.cmd("quit")
     except SystemExit:
         pass
     proc.wait(timeout=30)
-    print("install: %d frames" % n)
     return encode(frames, os.path.join(a.out, "install.mp4"))
 
 
