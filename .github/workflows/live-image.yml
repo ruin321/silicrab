@@ -126,6 +126,16 @@ jobs:
           grep -q 'BOOT_FROM_DISK_OK' diskboot.log || { echo 'the installed disk did not boot'; tail -80 diskboot.log; exit 1; }
           grep -q 'silicon' diskboot.log
 
+      - name: record the guided install and the disk boot (QEMU screendump)
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          truncate -s 512M rec.img
+          python3 tests/record-install.py install --out rec \
+            --kernel image/out/bzImage --initrd image/out/silicrab-initramfs.cpio.gz \
+            --disk rec.img
+          python3 tests/record-install.py boot --out rec --disk rec.img
+          ls -l rec/*.mp4
+
       - name: build bootable ISO (GRUB, BIOS + UEFI)
         run: |
           sudo apt-get install -y --no-install-recommends \
