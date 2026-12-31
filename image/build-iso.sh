@@ -34,7 +34,7 @@ set gfxmode=1024x768x32
 set gfxpayload=keep
 
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=ttyS0,115200 quiet video=vesafb:1024x768-32@60
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet video=vesafb:1024x768-32@60
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 

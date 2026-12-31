@@ -52,6 +52,19 @@ func cmdInit(args []string) int {
 		}
 	}
 
+	// A framebuffer is the real console on a live medium: take it before the
+	// isTTY shortcut below, or the greeting shell wins and the installer never
+	// gets a chance to paint.
+	if canGraphical() {
+		say("silicrab init: starting the graphical installer")
+		c := exec.Command("/sbin/silicrab-install", "--gui")
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := c.Run(); err != nil {
+			say("silicrab init: graphical installer: " + err.Error())
+		}
+		say("silicrab init: installer left, dropping to the shell")
+	}
+
 	if isTTY(os.Stdin) {
 		return runShell()
 	}
@@ -65,15 +78,6 @@ func cmdInit(args []string) int {
 			syscall.Dup3(int(f.Fd()), fd, 0)
 		}
 		syscall.Setsid()
-		if canGraphical() {
-			say("silicrab init: /dev/fb0 and an evdev keyboard are here, starting the graphical installer")
-			c := exec.Command("/sbin/silicrab-install", "--gui")
-			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-			if err := c.Run(); err != nil {
-				say("silicrab init: graphical installer: " + err.Error())
-			}
-			say("silicrab init: installer left, dropping to the shell")
-		}
 		return runShell()
 	}
 
@@ -89,11 +93,17 @@ func cmdInit(args []string) int {
 func canGraphical() bool {
 	fb, err := os.OpenFile("/dev/fb0", os.O_RDWR, 0)
 	if err != nil {
+		say("silicrab init: no /dev/fb0 (" + err.Error() + "), text console it is")
 		return false
 	}
 	fb.Close()
 	matches, _ := filepath.Glob("/dev/input/event*")
-	return len(matches) > 0
+	if len(matches) == 0 {
+		say("silicrab init: no evdev input devices, text console it is")
+		return false
+	}
+	say("silicrab init: framebuffer console ready")
+	return true
 }
 
 func runShell() int {
