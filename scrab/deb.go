@@ -821,6 +821,13 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		comp = "main"
 	}
 	base := strings.TrimRight(r.URL, "/")
+	if alt := ubuntuPortsBase(base, arch); alt != base {
+		// Ubuntu publishes amd64 and i386 in /ubuntu and everything else
+		// (arm64, armhf, riscv64, ...) in /ubuntu-ports. Asking the main
+		// archive for binary-arm64 is a plain 404, so follow the arch.
+		info("%s: %s carries no %s packages, using %s", r.Name, base, arch, alt)
+		base = alt
+	}
 	dir := filepath.Join(cfg.SyncDir(), r.Name)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
@@ -942,4 +949,24 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 	}
 	info("%s: %d package(s) from %s/%s/%s (verified against Release)", r.Name, len(pkgs), suite, comp, arch)
 	return ix, nil
+}
+
+// ubuntuPortsBase maps a main-archive Ubuntu URL onto the ports archive when
+// the host architecture is one only ports carries. Anything that does not look
+// like <mirror>/ubuntu is left alone: another archive may well serve arm64
+// from the same tree.
+func ubuntuPortsBase(base, arch string) string {
+	switch arch {
+	case "arm64", "armhf", "armel", "ppc64el", "riscv64", "s390x":
+	default:
+		return base
+	}
+	u := strings.TrimRight(base, "/")
+	if strings.HasSuffix(u, "/ubuntu-ports") {
+		return u
+	}
+	if strings.HasSuffix(u, "/ubuntu") {
+		return u + "-ports"
+	}
+	return base
 }
