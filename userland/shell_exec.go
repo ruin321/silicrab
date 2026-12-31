@@ -98,6 +98,9 @@ func cmdShell(args []string) int {
 		sh.interactive = true
 		signal.Ignore(os.Interrupt)
 		sourceFile(sh, "/etc/profile")
+		if home := os.Getenv("HOME"); home != "" {
+			sourceFile(sh, filepath.Join(home, ".sxrc"))
+		}
 		sh.repl()
 		return sh.last
 	}
@@ -229,17 +232,53 @@ func (sh *shell) runFile(path string) int {
 		fmt.Fprintf(os.Stderr, "sh: %v\n", err)
 		return 127
 	}
-	return sh.runString(string(data))
+	src := stripShebang(string(data))
+	p := newParser(src, sh)
+	lst, err := p.parseProgram()
+	if err != nil {
+		// name the file: "sh: unexpected ( near line 52" tells you nothing about
+		// which profile fragment is broken
+		fmt.Fprintf(os.Stderr, "%s: %v\n", path, err)
+		return 2
+	}
+	return sh.execList(lst)
 }
 
 func (sh *shell) repl() {
-	r := newLineReader(os.Stdin)
+	if !isTTY(os.Stdin) {
+		// pipes and scripts: no cursor to move, so the plain reader is right
+		r := newLineReader(os.Stdin)
+		for {
+			line, err := r.readLine()
+			if err != nil && line == "" {
+				return
+			}
+			sh.last = sh.runString(strings.TrimRight(line, "\n"))
+			if sh.exitNow {
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	t := newTerm(os.Stdin, os.Stdout)
+	hist := loadHistory()
 	for {
-		fmt.Print(sh.prompt())
-		line, err := r.readLine()
+		e := newEditor(t, sh.prompt())
+		e.hist = hist
+		e.hidx = len(hist)
+		line, code, err := e.readLine()
+		if code == -1 {
+			sh.last = 130
+			continue
+		}
 		if err != nil && line == "" {
 			fmt.Println()
 			return
+		}
+		if strings.TrimSpace(line) != "" {
+			hist = appendHistory(hist, line)
 		}
 		sh.last = sh.runString(line)
 		if sh.exitNow {
@@ -259,10 +298,12 @@ func (sh *shell) prompt() string {
 	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(wd, home) {
 		wd = "~" + strings.TrimPrefix(wd, home)
 	}
+	// two-tone prompt: the name stays quiet, the directory is the part you
+	// actually read, and the trailing sign tells you who you are at a glance
 	if os.Getuid() == 0 {
-		return wd + " # "
+		return "\x1b[1;36msilicrab\x1b[0m:\x1b[1;34m" + wd + "\x1b[0m\x1b[1;31m#\x1b[0m "
 	}
-	return wd + " $ "
+	return "\x1b[1;36msilicrab\x1b[0m:\x1b[1;34m" + wd + "\x1b[0m\x1b[1;32m$\x1b[0m "
 }
 
 func (sh *shell) runReader(r io.Reader) int {
@@ -1015,6 +1056,14 @@ func expandPrompt(p string) string {
 			b.WriteString(user)
 		case 'h':
 			b.WriteString(strings.SplitN(host, ".", 2)[0])
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case '[', ']':
+			// marks a non-printing sequence for the line editor's width math;
+			// the escape bytes themselves are already emitted by the caller
+			if p[i] == ']' {
+				b.WriteByte(0x07)
+			}
 		case '$':
 			if os.Getuid() == 0 {
 				b.WriteByte('#')

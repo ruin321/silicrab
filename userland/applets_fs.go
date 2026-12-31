@@ -120,7 +120,31 @@ func printEntry(w io.Writer, path string, fi os.FileInfo, o lsOpts) {
 			sizeString(fi.Size(), o.human), name)
 		return
 	}
-	fmt.Fprintln(w, name)
+	fmt.Fprintln(w, lsPaint(fi, name))
+}
+
+// lsPaint colours names the way a terminal user expects, and stays out of the
+// way when the output is a pipe: `ls | wc -l` must not count escape codes.
+func lsPaint(fi os.FileInfo, name string) string {
+	if !isTTY(os.Stdout) || os.Getenv("NO_COLOR") != "" || name == "." || name == "/" {
+		return name
+	}
+	const reset = "\x1b[0m"
+	switch m := fi.Mode(); {
+	case m&os.ModeSymlink != 0:
+		return "\x1b[1;36m" + name + reset
+	case m.IsDir():
+		return "\x1b[1;34m" + name + reset
+	case m&os.ModeNamedPipe != 0:
+		return "\x1b[33m" + name + reset
+	case m&os.ModeSocket != 0:
+		return "\x1b[35m" + name + reset
+	case m&os.ModeDevice != 0:
+		return "\x1b[1;33m" + name + reset
+	case m&0o111 != 0:
+		return "\x1b[1;32m" + name + reset
+	}
+	return name
 }
 
 func nlink(fi os.FileInfo) uint64 {

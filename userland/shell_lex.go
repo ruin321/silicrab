@@ -364,6 +364,11 @@ func (sh *shell) evalBrace(inner string) string {
 	}
 	name, op, word := splitBrace(inner)
 	word = strings.Trim(word, `"'`)
+	// the default/alternative word is itself expanded: ${P:-$HOME/x} means the
+	// value of HOME, not the four characters "$HOME"
+	if strings.ContainsAny(word, "$`") {
+		word = sh.expandText(word)
+	}
 	val := sh.varValue(name)
 	switch op {
 	case "":
