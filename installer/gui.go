@@ -309,7 +309,7 @@ func (g *guiApp) draw() {
 		for i, r := range rows {
 			y := cy + 150 + i*38
 			cv.Text(g.cx(), y, sizeSmall, r[0], colDim)
-			cv.Text(300, y, sizeBody, r[1], colBody)
+			cv.Text(g.cx()+170, y, sizeBody, r[1], colBody)
 		}
 		g.button(cv.W-80, cy+g.layout3()-56, "Write to disk", true)
 

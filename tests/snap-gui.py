@@ -8,9 +8,20 @@ missing framebuffer is visible as text instead of a black rectangle.
 
   snap-gui.py --iso silicrab-live-0.1.iso --out rec/gui [--limit 420]
 """
-import argparse, json, os, socket, subprocess, sys, time
+import argparse, glob, json, os, shutil, socket, struct, subprocess, sys, time, zlib
 
-def start_qemu(iso, out, mem="512M", port=33):
+def ovmf(out):
+    """Firmware pair for UEFI boot; efifb gets its framebuffer from this GOP."""
+    for code in ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
+                 "/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/ovmf/OVMF.fd"]:
+        if os.path.exists(code):
+            vars_src = code.replace("CODE", "VARS")
+            vars_dst = os.path.join(out, "OVMF_VARS.fd")
+            shutil.copyfile(vars_src, vars_dst)
+            return code, vars_dst
+    raise SystemExit("no OVMF firmware found")
+
+def start_qemu(iso, out, mem="512M", port=33, uefi=False):
     qmp = os.path.join(out, "gui.qmp")
     log = os.path.join(out, "serial.log")
     if os.path.exists(qmp):
@@ -20,7 +31,44 @@ def start_qemu(iso, out, mem="512M", port=33):
             "-display", "vnc=127.0.0.1:%d" % port, "-vga", "std",
             "-qmp", "unix:%s,server=on,wait=off" % qmp,
             "-serial", "file:" + log, "-no-reboot"]
+    if uefi:
+        code, vars_dst = ovmf(out)
+        args += ["-drive", "if=pflash,format=raw,readonly=on,file=" + code,
+                 "-drive", "if=pflash,format=raw,file=" + vars_dst]
     return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT), qmp, log
+
+def read_ppm(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    parts, off = [], 0
+    while len(parts) < 4:
+        while data[off:off + 1].isspace():
+            off += 1
+        if data[off:off + 1] == b"#":
+            while data[off:off + 1] != b"\n":
+                off += 1
+            continue
+        start = off
+        while not data[off:off + 1].isspace():
+            off += 1
+        parts.append(data[start:off])
+    off += 1
+    w, h = int(parts[1]), int(parts[2])
+    return w, h, data[off:off + w * h * 3]
+
+def save_png(ppm_path, png_path):
+    """Minimal PNG writer: no PIL in CI, and a screenshot is worth one."""
+    w, h, rgb = read_ppm(ppm_path)
+    raw = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload +
+                struct.pack(">I", zlib.crc32(tag + payload) & 0xffffffff))
+    out = b"\x89PNG\r\n\x1a\n"
+    out += chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    out += chunk(b"IDAT", zlib.compress(raw, 6))
+    out += chunk(b"IEND", b"")
+    with open(png_path, "wb") as f:
+        f.write(out)
 
 class QMP:
     def __init__(self, path, timeout=30):
@@ -78,9 +126,10 @@ def main():
     ap.add_argument("--port", type=int, default=33)
     ap.add_argument("--limit", type=int, default=420)
     ap.add_argument("--every", type=float, default=4.0)
+    ap.add_argument("--uefi", action="store_true", help="boot through OVMF instead of SeaBIOS")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    proc, qmp_path, log = start_qemu(a.iso, a.out, port=a.port)
+    proc, qmp_path, log = start_qemu(a.iso, a.out, port=a.port, uefi=a.uefi)
     try:
         q = QMP(qmp_path)
         t0 = time.time()
@@ -100,8 +149,12 @@ def main():
             shots.append(p)
             if c > 60 and 0.03 < l < 0.9:
                 time.sleep(1.5)
-                for k in range(2):
-                    q.cmd("screendump", filename=os.path.join(a.out, "gui%d.ppm" % k))
+                for k in range(3):
+                    shot = os.path.join(a.out, "gui%d.ppm" % k)
+                    q.cmd("screendump", filename=shot)
+                    save_png(shot, os.path.join(a.out, "gui%d.png" % k))
+                    time.sleep(0.6)
+                print("  wrote gui0..2.png")
                 break
             time.sleep(a.every)
         print("serial tail:")

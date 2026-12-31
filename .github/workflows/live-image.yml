@@ -155,6 +155,24 @@ jobs:
           grep -q "transaction finished: 2 package(s)" boot.log
           grep -q "all installed files match the database" boot.log
 
+      # A graphical installer only counts as working if the picture comes off
+      # the emulated screen, so grab it here through OVMF: efifb takes its
+      # framebuffer from the firmware's GOP, which is the path real UEFI
+      # machines take.
+      - name: graphical installer screenshot (UEFI)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ovmf
+          python3 tests/snap-gui.py --iso image/out/silicrab-live-*.iso \
+            --out gui --uefi --limit 300 --every 5 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: silicrab-gui
+          path: gui/
+          if-no-files-found: warn
+
       - name: pack
         run: |
           # image release version lives in one place, so a workflow_dispatch run

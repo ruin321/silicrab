@@ -42,6 +42,13 @@ scripts/config --enable FB_VESA
 scripts/config --enable FB_CFB_FILLRECT
 scripts/config --enable FB_CFB_COPYAREA
 scripts/config --enable FB_CFB_IMAGEBLIT
+# On a UEFI machine the firmware hands over a GOP framebuffer, so efifb is the
+# reliable path there: vesafb needs a VBE mode that only a BIOS bootloader can
+# set, and that turned out to be the thing that never happened.
+scripts/config --enable ACPI
+scripts/config --enable EFI
+scripts/config --enable EFI_STUB
+scripts/config --enable FB_EFI
 scripts/config --enable INPUT_EVDEV
 scripts/config --enable BINFMT_ELF
 scripts/config --enable BINFMT_SCRIPT
