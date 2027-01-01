@@ -73,22 +73,22 @@ func cmdInit(args []string) int {
 		} else {
 			say("silicrab init: starting the graphical installer")
 		}
-		// fbcon still owns this framebuffer. Its blinking block cursor keeps
-		// being painted into the cell where the shell's prompt was last seen,
-		// which shows up as a flapping character over the installer's pixels.
-		// Unbind it for the duration and hand the panel back afterwards - but
-		// only for the GUI installer: the text one draws with plain terminal
-		// output, so unbinding fbcon would paint its UI into nothing.
-		if installMode != "text" {
-			fbconBind(false)
-		}
+		// The installer takes the panel itself (KD_GRAPHICS) once it has an
+		// opened framebuffer, its glyphs and a keyboard. init must not do it
+		// earlier: a half-started installer that dies after fbcon stopped
+		// drawing is a frozen screen with nothing on it, which is exactly the
+		// failure this line used to hide.
 		c := exec.Command("/sbin/silicrab-install", installerArgs...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := c.Run(); err != nil {
-			say("silicrab init: graphical installer: " + err.Error())
-		}
-		if installMode != "text" {
-			fbconBind(true)
+		err := c.Run()
+		switch {
+		case err == nil:
+			say("silicrab init: installer finished")
+		default:
+			say("silicrab init: installer: " + err.Error())
+			if ee, ok := err.(*exec.ExitError); ok {
+				say("silicrab init: installer exit status " + strconv.Itoa(ee.ExitCode()))
+			}
 		}
 		say("silicrab init: installer left, dropping to the shell")
 	}

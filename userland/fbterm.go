@@ -86,6 +86,14 @@ type fbFixScreen struct {
 	Reserved  [2]uint16
 }
 
+// ioctlVal issues an ioctl whose argument is a plain value, not a pointer.
+func ioctlVal(fd int, req uintptr, v uintptr) error {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, v); e != 0 {
+		return e
+	}
+	return nil
+}
+
 func ioctlPtr(fd int, req uintptr, p unsafe.Pointer) error {
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(p)); e != 0 {
 		return e
@@ -1178,8 +1186,12 @@ func runFramebufferConsole() int {
 		return -1
 	}
 	// Take the panel away from fbcon: it must not repaint characters over us.
-	mode := int32(kdGraphics)
-	_ = ioctlPtr(int(ttyFile.Fd()), kdsetmode, unsafe.Pointer(&mode))
+	// KDSETMODE carries the mode in the ioctl argument itself, so pass the
+	// value; passing a pointer makes the kernel see a huge number and answer
+	// EINVAL, which is how fbcon kept painting a cursor cell over the panel.
+	if err := ioctlVal(int(ttyFile.Fd()), kdsetmode, kdGraphics); err != nil {
+		say("console: KD_GRAPHICS: " + err.Error())
+	}
 	say(fmt.Sprintf("console: %dx%d framebuffer terminal, %d fonts, %d glyphs in the widest set",
 		fb.W, fb.H, len(fontSets), len(fontSets[0].wideIdx)))
 
@@ -1190,8 +1202,7 @@ func runFramebufferConsole() int {
 		say("console: raw mode: " + err.Error())
 	}
 	defer func() {
-		text := int32(kdText)
-		_ = ioctlPtr(int(ttyFile.Fd()), kdsetmode, unsafe.Pointer(&text))
+		_ = ioctlVal(int(ttyFile.Fd()), kdsetmode, kdText)
 		kb.restore()
 	}()
 
@@ -1295,8 +1306,7 @@ func (t *fterm) run() int {
 			// Hand the panel back for real: KD_TEXT plus a rebind, then tell init
 			// to stop using this terminal. fbcon repaints from its own buffer, so
 			// kernel messages (a panic dump included) become readable again.
-			text := int32(kdText)
-			_ = ioctlPtr(int(t.tty.Fd()), kdsetmode, unsafe.Pointer(&text))
+			_ = ioctlVal(int(t.tty.Fd()), kdsetmode, kdText)
 			// give the tty back in cooked mode, or the console shell that takes
 			// over would be reading raw bytes and echo nothing
 			t.kb.restore()

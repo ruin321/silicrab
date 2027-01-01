@@ -612,8 +612,21 @@ func (g *guiApp) startInstall() {
 // step prints progress on stderr, which is the console: when this hangs on a
 // machine we do not have, the last line on screen says where.
 func step(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, "gui: "+format+"\n", a...)
+	line := fmt.Sprintf("gui: "+format, a...)
+	fmt.Fprintln(os.Stderr, line)
+	// The panel is the only console until we take it over, and after that it
+	// is gone: mirror onto the serial port so a freeze anywhere leaves a trace.
+	if f, err := os.OpenFile("/dev/ttyS0", os.O_WRONLY, 0); err == nil {
+		fmt.Fprintf(f, "\r\n%s\r\n", line)
+		f.Close()
+	}
 }
+
+// VT_IOCTL numbers the installer needs to own the panel (same values as sx's
+// fbterm).
+const (
+	kdSetMode  = 0x4B3A
+)
 
 func guiMain(cfg installConfig) int {
 	step("opening the framebuffer")
@@ -630,6 +643,27 @@ func guiMain(cfg installConfig) int {
 	}
 	step("scanning input devices")
 	kb := openKeyboard()
+
+	// Take the panel over the way sx does it: KD_GRAPHICS on the active VT,
+	// which makes the kernel console stop drawing. Unbinding vtcon's fbcon
+	// (echo 0 > /sys/class/vtconsole/vtcon0/bind) does the same job but can
+	// block on some framebuffer drivers, and a blocked init is a frozen
+	// machine with no message.
+	if tty, err := os.OpenFile("/dev/tty0", os.O_RDWR, 0); err == nil {
+		// KDSETMODE takes the mode as the ioctl value itself: passing a
+		// pointer makes the kernel see a huge number and answer EINVAL.
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, tty.Fd(), kdSetMode, uintptr(1)); e != 0 {
+			step("KD_GRAPHICS failed: %v", e)
+		} else {
+			step("console in KD_GRAPHICS")
+		}
+		defer func() {
+			syscall.Syscall(syscall.SYS_IOCTL, tty.Fd(), kdSetMode, uintptr(0))
+			tty.Close()
+		}()
+	} else {
+		step("/dev/tty0: %v (fbcon may keep drawing)", err)
+	}
 	if kb == nil {
 		fmt.Fprintf(os.Stderr, "gui: no keyboard device\n")
 		return -1
