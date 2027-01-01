@@ -48,6 +48,13 @@ else
     echo "warning: no CA bundle at $CA_BUNDLE -- https repositories will not verify" >&2
 fi
 
+# The C library and TLS stack are built from upstream sources by build-libc.sh
+# and unpacked here, so the live image can run binaries linked against glibc
+# (`scrab install hello` from a deb/arch repo used to die with "no such file or
+# directory", which was the kernel missing /lib64/ld-linux-x86-64.so.2).
+LIBC_TARBALL=${LIBC_TARBALL:-$out/silicrab-libc-0.1-x86_64.tar.xz}
+SCRAB=$root/bin/scrab bash "$here/libc-package.sh" "$stage" "$LIBC_TARBALL"
+
 # package manager config points at the local repo baked into the image
 install -m644 "$here/scrab.toml" "$stage/etc/scrab/scrab.toml"
 
@@ -62,8 +69,8 @@ EOF
 echo silicrab > "$stage/etc/hostname"
 printf "export PATH=/bin:/sbin:/usr/bin:/usr/sbin\nexport PS1='silicrab:\\w# '\n" > "$stage/etc/profile"
 
-# demo packages: static ones (the image has no libc, so no shared libs yet) plus
-# a meta package that exercises dependency solving
+# demo packages: static ones (they must not depend on the host's libc) plus a
+# meta package that exercises dependency solving
 mkdir -p "$work/repo"
 for r in image/recipes/helloapp image/recipes/suite; do
     "$root/bin/scrab" --root "$work/buildroot" build --outdir "$work/repo" "$root/$r" >/dev/null

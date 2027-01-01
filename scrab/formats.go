@@ -41,6 +41,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 )
 
 // ---- registry ----
@@ -250,9 +253,21 @@ func openCompressed(path string) (io.ReadCloser, error) {
 	case len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b:
 		rc, err = gzip.NewReader(f)
 	case len(head) >= 6 && string(head[:6]) == "\xfd7zXZ\x00":
-		rc, err = pipeCmd(f, "xz", "-dc")
+		// A live medium has no xz/zstd binary unless one is installed, and Arch
+		// and Debian both ship such payloads: use the vendored codecs instead of
+		// the helper programs, and keep the helper as the fallback for anything
+		// the pure-Go decoders reject.
+		if xr, xerr := xz.NewReader(bufio.NewReader(f)); xerr == nil {
+			rc = io.NopCloser(xr)
+		} else {
+			rc, err = pipeCmd(f, "xz", "-dc")
+		}
 	case len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd:
-		rc, err = pipeCmd(f, "zstd", "-dc")
+		if zr, zerr := zstd.NewReader(f); zerr == nil {
+			rc = io.NopCloser(zr.IOReadCloser())
+		} else {
+			rc, err = pipeCmd(f, "zstd", "-dc")
+		}
 	case len(head) >= 3 && string(head[:3]) == "BZh":
 		rc, err = pipeCmd(f, "bzip2", "-dc")
 	default:
@@ -417,6 +432,19 @@ func tarToSCB(cfg *Config, pkg *Package, path string, f *pkgFormat) (string, err
 	}
 	if len(meta.Conflicts) == 0 {
 		meta.Conflicts = filterForeignDeps(tm.conflicts)
+	}
+	// Provides carry a version on purpose ("glibc=2.39"), so they are kept
+	// verbatim: dropping them made every imported library unable to satisfy the
+	// dependency of the package that needs it.
+	if len(meta.Provides) == 0 && len(tm.provides) > 0 {
+		seen := map[string]bool{}
+		for _, pr := range tm.provides {
+			if pr == "" || seen[pr] {
+				continue
+			}
+			seen[pr] = true
+			meta.Provides = append(meta.Provides, pr)
+		}
 	}
 	if g := tm.first("section", "category", "group"); g != "" && len(meta.Groups) == 0 {
 		meta.Groups = []string{g}

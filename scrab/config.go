@@ -21,7 +21,7 @@ type Repo struct {
 	Name      string
 	URL       string
 	Priority  int
-	Type      string // "" or "scrab" = our own index; "deb" = Debian/Ubuntu archive
+	Type      string // "" or "scrab" = our own index; "deb" = Debian/Ubuntu archive; "arch" = Arch mirror
 	Suite     string // deb: jammy / bookworm / stable
 	Component string // deb: main / universe
 	Keyring   string // deb: OpenPGP keyring used to verify InRelease

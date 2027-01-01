@@ -37,6 +37,18 @@ func cmdSync(cfg *Config) error {
 		}
 		indexPath := filepath.Join(dir, "scrab-index")
 		stashedOld, _ := os.ReadFile(indexPath)
+		if r.IsArch() {
+			info("syncing %s from %s (arch archive)", r.Name, r.URL)
+			ix, err := syncArchRepo(cfg, r)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(indexPath, ix.encode(), 0644); err != nil {
+				return err
+			}
+			info("%s: %d package(s) indexed", r.Name, len(ix.Packages))
+			continue
+		}
 		if r.IsDeb() {
 			info("syncing %s from %s (deb archive)", r.Name, r.URL)
 			ix, err := syncDebRepo(cfg, r)
@@ -150,16 +162,25 @@ func cmdInfo(cfg *Config, names []string) error {
 		c, ok := s.Find(ParseDepSpec(n))
 		var p *Package
 		repoName := ""
+		providedAs := ""
 		if ok {
 			p = c.pkg
 			repoName = c.repo
 		} else if ip, ok := db.Get(n); ok {
 			p = ip.Pkg
+		} else if ip, pr, ok := db.Provider(n); ok {
+			// `scrab info glibc` has to work: the C library ships as
+			// silicrab-libc and is what the dependencies actually resolve to.
+			p = ip.Pkg
+			providedAs = pr
 		} else {
 			failf("package %q not found", n)
 			continue
 		}
 		fmt.Printf("Name           : %s\n", p.Name)
+		if providedAs != "" {
+			fmt.Printf("Provided as    : %s\n", providedAs)
+		}
 		if repoName != "" {
 			fmt.Printf("Repository     : %s\n", repoName)
 		}
@@ -513,6 +534,9 @@ func cmdRepoList(cfg *Config) error {
 			if r.Component != "" {
 				suite += "/" + r.Component
 			}
+		}
+		if r.IsArch() {
+			suite = strings.Join(archSubRepos(r), ",")
 		}
 		fmt.Printf("%-16s %-6s %-22s %-10s %s\n", r.Name, typ, suite, synced, r.URL)
 	}

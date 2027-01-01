@@ -241,7 +241,39 @@ keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 :: transaction finished: 5 package(s)
 ```
 
-注意：deb 包的 maintainer 脚本不执行，会以 `debian-postinst.sh` 之类存进 `var/lib/scrab/local/<pkg>/hooks/`；需要 `gpgv` 与 `zstd`/`xz` 在 PATH 里。
+注意：deb 包的 maintainer 脚本不执行，会以 `debian-postinst.sh` 之类存进 `var/lib/scrab/local/<pkg>/hooks/`；`gpgv` 用于验签，`.zst`/`.xz` 载荷走内置解码器，PATH 里没有 `zstd`/`xz` 也能装。
+
+## 用 Arch 镜像当仓库
+
+```bash
+scrab repo add archlinux https://mirrors.ustc.edu.cn/archlinux --type arch
+scrab sync
+scrab search tree
+scrab install tree --from archlinux
+```
+
+`--type arch` 的 sync 不给远端写任何东西，只做三件事：
+
+1. 抓 `<mirror>/<repo>/os/<arch>/<repo>.db`，`<repo>` 默认 `core` 与 `extra`（`--component core,extra,multilib` 可以改，某个 404 会被跳过并在末尾提示）。
+2. 那个 `.db` 其实是 gzip 过的 tar，每个包一个目录、一个 `desc` 文件，内容按 `%KEY%` 分段（`%FILENAME%`、`%NAME%`、`%VERSION%`、`%DEPENDS%`、`%SHA256SUM%`、`%ISIZE%` …），逐段解析成内部索引格式。`%VERSION%` 里的 `<epoch>:` 与结尾 `<pkgrel>` 会拆出来，跟导入时从 `.PKGINFO` 读到的版本对齐。
+3. 写回 `var/lib/scrab/sync/<repo>/scrab-index`，之后 `search` / `info` / `resolve` 与自建索引完全一致。
+
+`.db` 里的 `%FILENAME%` 是相对 `<repo>/os/<arch>/` 的，索引里会补成相对镜像根的完整路径，这样下载和 deb 的 `pool/...` 走同一条代码。
+
+典型输出：
+
+```
+:: syncing archlinux from https://mirrors.ustc.edu.cn/archlinux (arch archive)
+:: archlinux: 300 package(s) from core/os/x86_64
+:: archlinux: 15387 package(s) from extra/os/x86_64
+:: archlinux: 15687 package(s) indexed
+
+:: downloading extra/os/x86_64/tree-2.3.2-1-x86_64.pkg.tar.zst from archlinux
+:: installing tree 2.3.2-1
+:: transaction finished: 1 package(s)
+```
+
+Arch 的 `.db` 本身没有签名，能保护你的只有镜像的 TLS；`require_signature = true` 时 `repo add` 会直接提醒这一点。要走签名得用 `.db.sig`（每个包一个 detached PGP 签名），目前没接。
 
 ## 装别的发行版的包（.rpm / .apk / .pkg.tar.zst / .txz ...）
 
@@ -268,6 +300,31 @@ imported        which-2.25-1  (xbps)
 ```
 
 注意：外来包的 maintainer 脚本（`postinst`、`doinst.sh`）**不会被运行**，只保留在包里并给出告警；soname 依赖（`libc.so.6(GLIBC_2.34)`）会被丢弃并计数告警。
+
+## C 库是哪来的
+
+rootfs 里的 C 库不是从别的发行版借的：`image/build-libc.sh` 用上游源码编 glibc 与 OpenSSL（内核 UAPI 头来自我们自己的 6.6 内核），产物打成 `silicrab-libc-0.1-<arch>.tar.xz`；`image/libc-package.sh` 再把它包装成真正的包 `silicrab-libc` 装进镜像/rootfs，所以它是被包管理器管着的，不是一堆散落文件。
+
+```bash
+scrab info silicrab-libc      # Name / Version 2.39-1 / Provides ...
+scrab info glibc              # 同一条记录，Provided as: glibc=2.39
+scrab info libc6              # Provided as: libc6=2.39
+scrab list | grep silicrab-libc
+```
+
+`Provides` 是这里的关键：外来包的 `Depends: glibc`、`libc6`、`libcrypto3` 由它满足，所以 Arch 的 `tree` 装完能直接跑：
+
+```
+# scrab install -y tree --from archlinux
+:: installing tree 2.3.2-1
+:: transaction finished: 1 package(s)
+# tree --version
+tree v2.3.2 (c) 1996 - 2026 by Steve Baker, Thomas Moore, ...
+```
+
+在这之前（0.1 早期镜像）装同样的包会得到 `sh: fork/exec /usr/bin/tree: no such file or directory`——那是内核在说找不到 `/lib64/ld-linux-x86-64.so.2`，不是 scrab 的问题。现在 `/lib64/ld-linux-x86-64.so.2`、`libc.so.6`、`libssl.so.3`、`libcrypto.so.3` 都在镜像里，且由 `silicrab-libc` 提供。
+
+库文件本身还是受保护的：从外部仓库装 `libc6` 会被拦（除非 `--allow-protected`），因为我们只要自己编的这份。
 
 ## 不让 scrab 装系统组件
 

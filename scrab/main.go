@@ -60,8 +60,10 @@ options:
   --sign <key>       with build/mkrepo: sign with this private key
   --name <name>      with mkrepo: repository name
   --type deb         with repo add: this is a Debian/Ubuntu archive
+  --type arch        with repo add: this is an Arch Linux mirror (core/extra)
   --suite <name>     with repo add --type deb: jammy, bookworm, stable ...
-  --component <c>    with repo add --type deb: main, universe ...
+  --component <c>    with repo add: deb component (main, universe ...) or
+                     arch repositories (core,extra -- default core,extra)
   --keyring <file>   with repo add --type deb: OpenPGP keyring for InRelease
   --allow-protected  let a foreign repo provide core components (danger)
   --from <repo>      install only from this source, e.g. --from debian

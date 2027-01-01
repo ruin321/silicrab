@@ -75,6 +75,23 @@ func (db *LocalDB) Get(name string) (*InstalledPkg, bool) {
 	return p, ok
 }
 
+// Provider returns the installed package that provides the given name, so
+// `scrab info glibc` finds silicrab-libc the same way dependency solving does.
+// An exact package name always wins over a provider.
+func (db *LocalDB) Provider(name string) (*InstalledPkg, string, bool) {
+	if ip, ok := db.pkgs[name]; ok {
+		return ip, "", true
+	}
+	for _, ip := range db.All() {
+		for _, pr := range ip.Pkg.Provides {
+			if ParseDepSpec(pr).Name == name {
+				return ip, pr, true
+			}
+		}
+	}
+	return nil, "", false
+}
+
 func (db *LocalDB) All() []*InstalledPkg {
 	out := make([]*InstalledPkg, 0, len(db.pkgs))
 	for _, p := range db.pkgs {

@@ -104,6 +104,11 @@ echo silicrab > "$stage/etc/hostname"
 # the box, which looks like `lookup mirrors.aliyun.com: connection refused`.
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$stage/etc/resolv.conf"
 printf '127.0.0.1\tlocalhost silicrab\n' > "$stage/etc/hosts"
+# Self-built glibc + OpenSSL (see build-libc.sh).  Without this the rootfs can
+# install distro packages but not run them: the ELF interpreter is missing.
+LIBC_TARBALL=${LIBC_TARBALL:-$out/silicrab-libc-0.1-$suffix.tar.xz}
+SCRAB=$BS bash "$here/libc-package.sh" "$stage" "$LIBC_TARBALL"
+
 # The Debian default accounts are part of the rootfs on purpose: a foreign
 # package's postinst (base-files, cron, exim, ...) does `chown root:mail` or
 # `chown man:man` and fails outright when the name is missing here.

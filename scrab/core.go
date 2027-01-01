@@ -388,6 +388,17 @@ func (s *Solver) download(p *Package) (string, error) {
 }
 
 // isDebFile reports whether a path is still a raw .deb rather than a converted .scb.
+// isArchPkgFile reports whether path is an Arch package archive.
+func isArchPkgFile(path string) bool {
+	p := strings.ToLower(path)
+	for _, ext := range []string{".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz", ".pkg.tar.bz2", ".pkg.tar"} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDebFile(path string) bool {
 	p := strings.ToLower(path)
 	return strings.HasSuffix(p, ".deb") || strings.HasSuffix(p, ".udeb")
@@ -416,6 +427,16 @@ func (s *Solver) Preflight(plan *Plan) (map[string]*SCBHeader, error) {
 				return nil, err
 			}
 			path = scb
+		}
+		if e.Pkg.Format == "arch" && isArchPkgFile(path) {
+			// Same story as a .deb: the archive is converted once on the way in,
+			// so verification, extraction, the database and removal all keep
+			// working on the native format.
+			if _, scb, err := ImportPackage(s.cfg, path); err == nil {
+				path = scb
+			} else {
+				return nil, err
+			}
 		}
 		h, err := ReadSCB(path)
 		if err != nil {
