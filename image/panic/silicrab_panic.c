@@ -32,10 +32,48 @@
 #include <linux/types.h>
 #include <linux/uts.h>
 #include <linux/utsname.h>
+#include <linux/vt.h>
+#include <linux/vt_kern.h>
 
 #include "panicfont.h"
 #include "qrcodegen.h"
 #include <linux/silicrab_panic.h>
+
+/*
+ * The reason is written once and then kept. A second paint (the proc hook, a
+ * repeated panic notice) must never replace a real reason with a blank one,
+ * otherwise the QR report loses the only thing it exists to carry.
+ */
+static char sr_reason[192];
+static bool sr_reason_set;
+
+static const char *sr_remember_reason(const char *reason)
+{
+	if (!sr_reason_set && reason && *reason) {
+		strscpy(sr_reason, reason, sizeof(sr_reason));
+		sr_reason_set = true;
+	}
+
+	return sr_reason_set ? sr_reason : "(no reason given)";
+}
+
+/*
+ * Stop the console from owning the panel. fbcon keeps blinking its software
+ * cursor through a delayed work, which lands a black block back on the blue
+ * page after we are done. vc_deccm is what fbcon_cursor() checks first, so
+ * clearing it turns every later cursor draw (and its reschedule) into a no-op.
+ */
+static void sr_cursor_off(void)
+{
+#ifdef CONFIG_VT
+	if (fg_console >= 0 && fg_console < MAX_NR_CONSOLES) {
+		struct vc_data *vc = vc_cons[fg_console].d;
+
+		if (vc)
+			vc->vc_deccm = 0;
+	}
+#endif
+}
 
 /* How much kernel log is kept for the report. Bigger here costs RAM only. */
 #define SR_LOG_BYTES	16384
@@ -144,8 +182,8 @@ static ssize_t sr_paint_write(struct file *f, const char __user *ubuf,
 	while (len && (reason[len - 1] == '\n' || reason[len - 1] == '\r'))
 		reason[--len] = '\0';
 	pr_info("silicrab: painting the panic screen (%s)\n",
-		len ? reason : "(no reason given)");
-	silicrab_panic_screen(len ? reason : "(paint test, no reason given)");
+		sr_remember_reason(len ? reason : NULL));
+	silicrab_panic_screen(len ? reason : NULL);
 	if (sr_fb) {
 		const u8 *base = sr_fb->screen_base ? (const u8 *)sr_fb->screen_base
 						    : (const u8 *)sr_fb->screen_buffer;
@@ -395,8 +433,12 @@ void silicrab_panic_screen(const char *reason)
 	int i, y, margin, qrbox, qr_x, textw, scale, drawn = 0, min_scale;
 	unsigned int k;
 
+	reason = sr_remember_reason(reason);
+
 	if (!info || !info->var.bits_per_pixel)
 		goto no_screen;
+
+	sr_cursor_off();
 	{
 		const u8 *base = info->screen_base ? (const u8 *)info->screen_base
 						   : (const u8 *)info->screen_buffer;
@@ -498,6 +540,7 @@ void silicrab_panic_screen(const char *reason)
 				sr_lines[i], 0xd6e2ff);
 	}
 no_screen:
+	sr_cursor_off();
 	/* the fbdev emulation paints into a shadow: push it out now */
 	if (info && info->fbdefio)
 		fb_deferred_io_flush_all(info);
