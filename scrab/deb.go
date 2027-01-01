@@ -890,66 +890,31 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		return nil, fmt.Errorf("%s: %s has no SHA256 section", r.Name, filepath.Base(releasePath))
 	}
 
-	// 2. Packages, in order of preference
-	var pkgsPath string
-	var lastErr error
-	// gz first: it is always published and needs no helper binary at all
-	for _, ext := range []string{"gz", "xz", ""} {
-		rel := comp + "/binary-" + arch + "/Packages"
-		if ext != "" {
-			rel += "." + ext
-		}
-		want, ok := hashes[rel]
-		if !ok {
-			continue
-		}
-		dst := filepath.Join(dir, "Packages."+strings.ReplaceAll(rel, "/", "_"))
-		if ext != "" {
-			dst = filepath.Join(dir, "Packages."+ext)
-		} else {
-			dst = filepath.Join(dir, "Packages")
-		}
-		if err := fetchTo(base+"/dists/"+suite+"/"+rel, dst); err != nil {
-			lastErr = err
-			continue
-		}
-		got, err := sha256File(dst)
+	// 2. Packages, one release file per component. A repo may name several
+	// (--component main,universe): xfce4 and most desktop packages live in
+	// universe, so a main-only index answers "no packages matched xfce4".
+	comps := splitComponents(comp)
+	var pkgs []*Package
+	var got []string
+	for _, c := range comps {
+		path, err := fetchDebPackages(base, suite, c, arch, hashes, dir, r.Name, releasePath)
 		if err != nil {
-			lastErr = err
+			if len(comps) == 1 {
+				return nil, err
+			}
+			warn("%s: skipping component %s: %v", r.Name, c, err)
 			continue
 		}
-		if got != want.SHA256 {
-			os.Remove(dst)
-			return nil, fmt.Errorf("%s: %s checksum mismatch: Release says %s, file is %s",
-				r.Name, rel, want.SHA256, got)
+		raw, err := readPackagesFile(path)
+		if err != nil {
+			return nil, err
 		}
-		pkgsPath = dst
-		break
+		pkgs = append(pkgs, parseDebPackages(raw)...)
+		got = append(got, c)
 	}
-	if pkgsPath == "" {
-		if lastErr != nil {
-			return nil, fmt.Errorf("%s: no usable Packages file for %s/%s/%s: %v", r.Name, suite, comp, arch, lastErr)
-		}
-		return nil, fmt.Errorf("%s: %s/binary-%s/Packages not listed in %s", r.Name, comp, arch, filepath.Base(releasePath))
+	if len(got) == 0 {
+		return nil, fmt.Errorf("%s: no component of %s yielded a Packages file", r.Name, comp)
 	}
-
-	// 3. parse
-	f, err := os.Open(pkgsPath)
-	if err != nil {
-		return nil, err
-	}
-	rc, err := decompressStream(pkgsPath, f)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	raw, err := io.ReadAll(rc)
-	rc.Close()
-	f.Close()
-	if err != nil {
-		return nil, err
-	}
-	pkgs := parseDebPackages(raw)
 	ix := &Index{
 		Repo:       r.Name,
 		Generation: time.Now().Unix(),
@@ -958,11 +923,94 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		Packages:   pkgs,
 	}
 	if sigOK {
-		info("%s: %d package(s) from %s/%s/%s (Release signature verified, Packages sha256 matches)", r.Name, len(pkgs), suite, comp, arch)
+		info("%s: %d package(s) from %s/%s/%s (Release signature verified, Packages sha256 matches)", r.Name, len(pkgs), suite, strings.Join(got, ","), arch)
 	} else {
-		info("%s: %d package(s) from %s/%s/%s (Packages sha256 matches the Release file; Release signature not verified)", r.Name, len(pkgs), suite, comp, arch)
+		info("%s: %d package(s) from %s/%s/%s (Packages sha256 matches the Release file; Release signature not verified)", r.Name, len(pkgs), suite, strings.Join(got, ","), arch)
 	}
 	return ix, nil
+}
+
+// splitComponents accepts "main", "main,universe" and "main universe".
+func splitComponents(spec string) []string {
+	fields := strings.FieldsFunc(spec, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{"main"}
+	}
+	return out
+}
+
+// fetchDebPackages downloads the Packages file for one component, verifying the
+// sha256 the signed Release promises, and returns its path on disk.
+func fetchDebPackages(base, suite, comp, arch string, hashes map[string]releaseEntry,
+	dir, repoName, releasePath string) (string, error) {
+	dst := filepath.Join(dir, "Packages."+comp) // .gz/.xz appended below
+	var lastErr error
+	// gz first: it is always published and needs no helper binary at all
+	for _, ext := range []string{"gz", "xz", ""} {
+		rel := comp + "/binary-" + arch + "/Packages"
+		if ext != "" {
+			rel += "." + ext
+		}
+		wantPath := comp + "/binary-" + arch + "/Packages"
+		if ext != "" {
+			wantPath += "." + ext
+		}
+		want, ok := hashes[wantPath]
+		if !ok {
+			continue
+		}
+		tmp := dst
+		if ext != "" {
+			tmp = dst + "." + ext
+		}
+		url := base + "/dists/" + suite + "/" + comp + "/binary-" + arch + "/Packages"
+		if ext != "" {
+			url += "." + ext
+		}
+		if err := fetchTo(url, tmp); err != nil {
+			lastErr = err
+			continue
+		}
+		sum, err := sha256File(tmp)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if sum != want.SHA256 {
+			os.Remove(tmp)
+			return "", fmt.Errorf("%s: %s checksum mismatch: Release says %s, file is %s",
+				repoName, wantPath, want.SHA256, sum)
+		}
+		// keep the suffix: decompressStream picks the decoder from it
+		return tmp, nil
+	}
+	if lastErr != nil {
+		return "", fmt.Errorf("%s: no usable Packages file for %s/%s/%s: %v", repoName, suite, comp, arch, lastErr)
+	}
+	return "", fmt.Errorf("%s: %s/binary-%s/Packages not listed in %s", repoName, comp, arch, filepath.Base(releasePath))
+}
+
+// readPackagesFile reads a Packages file, decompressing it by extension.
+func readPackagesFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	rc, err := decompressStream(path, f)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
 // ubuntuPortsBase maps a main-archive Ubuntu URL onto the ports archive when
