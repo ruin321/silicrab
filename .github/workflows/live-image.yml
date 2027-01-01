@@ -204,7 +204,6 @@ jobs:
             silicrab-*-src.tar.xz
             image/out/bzImage
             image/out/silicrab-initramfs.cpio.gz
-            image/out/silicrab-live-*.iso
             image/out/silicrab-rootfs-*.tar.xz
             image/out/boot.img
             image/out/core.img
@@ -231,7 +230,6 @@ jobs:
             silicrab-*-src.tar.xz
             image/out/bzImage
             image/out/silicrab-initramfs.cpio.gz
-            image/out/silicrab-live-*.iso
             image/out/silicrab-rootfs-*.tar.xz
             bin/sx-linux-amd64
             bin/sx-linux-arm64
