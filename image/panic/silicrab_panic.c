@@ -166,7 +166,17 @@ static struct notifier_block sr_fb_nb = {
  * panic would, using the live log ring and the live framebuffer. It only
  * draws pixels; nothing else is touched.
  */
-static u32 sr_px00;	/* read back after a paint, to prove the writes landed */
+/*
+ * Provided by drm_fb_helper.c when fbdev emulation is built in; false here so
+ * the fbdefio fallback below still runs on plain framebuffers.
+ */
+bool __weak drm_fb_helper_panic_flush(struct fb_info *info)
+{
+	return false;
+}
+
+static u32 sr_px00;
+static unsigned long sr_push_drm, sr_push_fb;	/* read back after a paint, to prove the writes landed */
 
 static ssize_t sr_paint_write(struct file *f, const char __user *ubuf,
 			      size_t n, loff_t *off)
@@ -201,7 +211,7 @@ static ssize_t sr_paint_read(struct file *f, char __user *ubuf,
 
 	len = scnprintf(out, sizeof(out),
 			"fb=%s node=%d id=%s geometry=%ux%u bpp=%u stride=%u base=%s "
-			"log=%llu bytes px00=%08x\n",
+			"log=%llu bytes px00=%08x push=drm:%lu fbdefio:%lu\n",
 			sr_fb ? "found" : "none",
 			sr_fb ? sr_fb->node : -1,
 			sr_fb ? sr_fb->fix.id : "-",
@@ -209,7 +219,7 @@ static ssize_t sr_paint_read(struct file *f, char __user *ubuf,
 			sr_fb ? sr_fb->var.bits_per_pixel : 0,
 			sr_fb ? sr_fb->fix.line_length : 0,
 			sr_fb ? (sr_fb->screen_base ? "screen_base" : "screen_buffer") : "-",
-			sr_log_total, sr_px00);
+			sr_log_total, sr_px00, sr_push_drm, sr_push_fb);
 	return simple_read_from_buffer(ubuf, n, off, out, len);
 }
 
@@ -541,7 +551,16 @@ void silicrab_panic_screen(const char *reason)
 	}
 no_screen:
 	sr_cursor_off();
-	/* the fbdev emulation paints into a shadow: push it out now */
-	if (info && info->fbdefio)
+	/*
+	 * The fbdev emulation paints into a shadow buffer. Console output only
+	 * reaches the screen via a scheduled work, and a panicked kernel has no
+	 * workqueues left, so ask drm for a synchronous blit first and keep the
+	 * fbdefio path as the fallback for plain framebuffers.
+	 */
+	if (drm_fb_helper_panic_flush(info)) {
+		sr_push_drm++;
+	} else if (info && info->fbdefio) {
+		sr_push_fb++;
 		fb_deferred_io_flush_all(info);
+	}
 }

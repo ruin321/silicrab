@@ -82,5 +82,6 @@ python3 "$HERE/patch_printk.py" "$K"
 python3 "$HERE/patch_panic.py"  "$K"
 python3 "$HERE/patch_fbmem.py"  "$K"
 python3 "$HERE/patch_fbdefio.py" "$K"
+python3 "$HERE/patch_drmpush.py" "$K" "$K/include" "$HERE"
 
 echo "applied to $K"
