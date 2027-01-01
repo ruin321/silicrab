@@ -30,14 +30,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"github.com/klauspost/compress/zstd"
-	"github.com/ulikunitz/xz"
 	"time"
 )
 
@@ -1079,4 +1079,27 @@ func ubuntuPortsBase(base, arch string) string {
 		return u + "-ports"
 	}
 	return base
+}
+
+// warnMixedSuites says out loud what a suite list like "jammy,noble" costs: the
+// two releases carry genuinely different packaging. Noble renamed a batch of
+// libraries to *t64 names and made them conflict with the old ones, so asking
+// for both releases at once produces transactions that can never install
+// (libxt6t64 conflicts with libxt6, libacl1t64 with libacl1, ...). One suite per
+// repository is the supported arrangement; this warns instead of silently
+// building an impossible plan.
+func warnMixedSuites(r Repo) {
+	suites := strings.Split(r.Suite, ",")
+	n := 0
+	for _, s := range suites {
+		if strings.TrimSpace(s) != "" {
+			n++
+		}
+	}
+	if n < 2 {
+		return
+	}
+	warn("%s mixes %d suites (%s): different releases ship conflicting packages "+
+		"(noble's libxt6t64 conflicts with jammy's libxt6), so installs from them will "+
+		"be refused. Use one suite per repository, e.g. --suite noble", r.Name, n, r.Suite)
 }

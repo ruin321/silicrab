@@ -339,6 +339,7 @@ func cmdRepo(cfg *Config, g globalOpts, pos []string) error {
 		info("added repository %s -> %s", pos[1], pos[2])
 		if r.IsDeb() {
 			info("deb archive: suite=%s component=%s", r.Suite, r.Component)
+			warnMixedSuites(r)
 			if r.Keyring == "" {
 				if cfg.RequireSignature {
 					warn("no keyring set; sync will refuse this source (require_signature = true): add keyring = \"...\" in the [[repo]] block, or set require_signature = false")

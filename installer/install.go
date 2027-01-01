@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ulikunitz/xz"
 )
@@ -25,11 +26,11 @@ const (
 )
 
 type Disk struct {
-	Dev      string // /dev/sda
-	Size     int64  // bytes
-	Model    string
+	Dev       string // /dev/sda
+	Size      int64  // bytes
+	Model     string
 	Removable bool
-	Sectors  int64 // 512-byte sectors
+	Sectors   int64 // 512-byte sectors
 }
 
 // listDisks returns whole disks that are worth offering as an install target.
@@ -53,9 +54,9 @@ func listDisks() []Disk {
 			continue
 		}
 		d := Disk{
-			Dev:      "/dev/" + name,
-			Sectors:  sectors,
-			Size:     sectors * 512,
+			Dev:       "/dev/" + name,
+			Sectors:   sectors,
+			Size:      sectors * 512,
 			Removable: readIntFile(filepath.Join(base, "removable")) == 1,
 		}
 		if b, err := os.ReadFile(filepath.Join(base, "device/model")); err == nil {
@@ -543,4 +544,205 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return outF.Close()
+}
+
+// --- recognising a Silicrab disk -------------------------------------------
+
+// ExistingRoot is a Silicrab installation the installer found on a disk.
+type ExistingRoot struct {
+	Part  string // /dev/sda1
+	Label string // ext2 volume label
+	Ver   string // PRETTY_NAME from the installed system, when readable
+}
+
+// ext2Volume reads the volume label straight out of a filesystem's superblock.
+// The installer formats every root it makes with `-L silicrab`, so that label is
+// the signature of our own install: no mounting, no guessing from file names,
+// and it works even before the partition shows up under /dev.
+func ext2Volume(dev string, startLBA int64) (string, bool) {
+	f, err := os.Open(dev)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	buf := make([]byte, 1024)
+	// the superblock sits 1024 bytes into the filesystem
+	if _, err := f.ReadAt(buf, startLBA*512+1024); err != nil {
+		return "", false
+	}
+	if binary.LittleEndian.Uint16(buf[56:58]) != 0xEF53 {
+		return "", false // s_magic
+	}
+	raw := buf[120:136] // s_volume_name
+	end := 0
+	for end < len(raw) && raw[end] != 0 {
+		end++
+	}
+	return string(raw[:end]), true
+}
+
+// firstPartLBA returns where the partition table says partition 1 begins.
+func firstPartLBA(dev string) (int64, bool) {
+	f, err := os.Open(dev)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	var sec [512]byte
+	if _, err := io.ReadFull(f, sec[:]); err != nil {
+		return 0, false
+	}
+	if sec[510] != 0x55 || sec[511] != 0xaa {
+		return 0, false
+	}
+	e := sec[446 : 446+16]
+	if e[4] != partTypeLinux {
+		return 0, false
+	}
+	return int64(binary.LittleEndian.Uint32(e[8:12])), true
+}
+
+// findExistingRoot reports a Silicrab root on the disk, if there is one.
+func findExistingRoot(d Disk) (ExistingRoot, bool) {
+	lba := int64(partStartLBA)
+	if l, ok := firstPartLBA(d.Dev); ok {
+		lba = l
+	}
+	label, ok := ext2Volume(d.Dev, lba)
+	if !ok || label != "silicrab" {
+		return ExistingRoot{}, false
+	}
+	e := ExistingRoot{Part: partName(d.Dev, 1), Label: label}
+	if v := readInstalledVersion(d.Dev); v != "" {
+		e.Ver = v
+	}
+	return e, true
+}
+
+// readInstalledVersion mounts the root read-only just long enough to read
+// /etc/os-release. A failure here is not an error: the label alone is enough to
+// offer an update, this only makes the message nicer.
+func readInstalledVersion(dev string) string {
+	part := partName(dev, 1)
+	if err := ensureDeviceNode(part); err != nil {
+		return ""
+	}
+	mnt, err := os.MkdirTemp("", "silicrab-peek")
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(mnt)
+	if err := syscall.Mount(part, mnt, "ext2", syscall.MS_RDONLY, ""); err != nil {
+		return ""
+	}
+	defer syscall.Unmount(mnt, 0)
+	b, err := os.ReadFile(filepath.Join(mnt, "etc/os-release"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "PRETTY_NAME=") {
+			return strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"")
+		}
+	}
+	return ""
+}
+
+// keepPaths is what an update must not touch: the user's files, the package
+// database and the repository configuration. Everything else is refreshed from
+// this medium, which is the point of updating instead of reinstalling.
+var keepPaths = []string{"etc/scrab", "var/lib/scrab", "var/cache/scrab", "home", "root"}
+
+// installToDiskKeep refreshes a disk that already carries Silicrab. It writes
+// no partition table and no filesystem: the boot sector, GRUB, the UUID and the
+// user's data all stay, only the system files are replaced by the ones on this
+// medium. That is the difference the user asked for: an update, not a wipe.
+func installToDiskKeep(dev string, cfg installConfig, log func(bool, string)) error {
+	say := func(ok bool, msg string) {
+		if log != nil {
+			log(ok, msg)
+			return
+		}
+		mark := "::"
+		if !ok {
+			mark = "!!"
+		}
+		fmt.Printf("%s %s\n", mark, msg)
+	}
+	fail := func(msg string, err error) error {
+		say(false, msg+": "+err.Error())
+		return fmt.Errorf("%s: %v", msg, err)
+	}
+
+	part := partName(dev, 1)
+	refreshPartitions(dev)
+	if err := waitBlockNode(part, 5*time.Second); err != nil {
+		return err
+	}
+	if err := ensureDeviceNode(part); err != nil {
+		return err
+	}
+
+	mnt := "/mnt/silicrab-install"
+	if err := os.MkdirAll(mnt, 0o755); err != nil {
+		return fail("creating "+mnt, err)
+	}
+	if err := syscall.Mount(part, mnt, "ext2", 0, ""); err != nil {
+		return fail("mounting "+part, err)
+	}
+	defer syscall.Unmount(mnt, 0)
+	say(true, "mounted "+part+", existing filesystem kept")
+
+	uuid, err := fsUUID(part)
+	if err != nil {
+		return fail("reading filesystem UUID", err)
+	}
+
+	// park what belongs to the user, unpack the fresh system over the rest,
+	// then put it back. Rename inside one filesystem, so nothing is copied.
+	stash := filepath.Join(mnt, ".silicrab-keep")
+	os.RemoveAll(stash)
+	moved := map[string]string{}
+	for _, rel := range keepPaths {
+		src := filepath.Join(mnt, rel)
+		if _, err := os.Lstat(src); err != nil {
+			continue
+		}
+		dst := filepath.Join(stash, strings.ReplaceAll(rel, "/", "_"))
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		if err := os.Rename(src, dst); err != nil {
+			return fail("parking "+rel, err)
+		}
+		moved[rel] = dst
+	}
+	if len(moved) > 0 {
+		say(true, fmt.Sprintf("kept %d paths: user files, package db, repo config", len(moved)))
+	}
+
+	if err := extractRootfs(cfg.Rootfs, mnt, nil); err != nil {
+		return fail("unpacking rootfs", err)
+	}
+	say(true, "system files refreshed from this medium")
+
+	for rel, src := range moved {
+		dst := filepath.Join(mnt, rel)
+		os.RemoveAll(dst)
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		if err := os.Rename(src, dst); err != nil {
+			return fail("restoring "+rel, err)
+		}
+	}
+	os.RemoveAll(stash)
+	if len(moved) > 0 {
+		say(true, "restored what was already yours")
+	}
+
+	finishInstall(mnt, cfg, true, "UUID="+uuid, say)
+
+	syscall.Sync()
+	if err := syscall.Unmount(mnt, 0); err != nil {
+		return fail("unmounting "+mnt, err)
+	}
+	say(true, "flushed and unmounted; the disk still boots")
+	return nil
 }

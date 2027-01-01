@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"syscall"
+	"time"
 )
 
 // silicrab-install is the guided installer that ships inside the live image.
@@ -259,24 +259,51 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	}
 	d := disks[idx]
 
-	s.clearBody()
-	s.frame("Confirm", "step 2/4", "")
-	s.body("%sAbout to erase %s (%s)%s", red, d.Dev, humanSize(d.Size), reset)
-	s.blank()
-	if has, detail := readMBR(d.Dev); has {
-		s.body("%sThe disk already carries a partition table:%s", red, reset)
-		for _, l := range strings.Split(detail, "\n") {
-			s.body("  %s", l)
+	// A disk that already carries Silicrab can be refreshed instead of wiped.
+	update := false
+	if e, ok := findExistingRoot(d); ok {
+		name := e.Ver
+		if name == "" {
+			name = "Silicrab Linux"
 		}
+		s.clearBody()
+		s.frame("Silicrab is already here", "step 2/4", "")
+		s.body("%s%s%s lives on %s1 (ext2 label \"silicrab\").", bold, name, reset, d.Dev)
 		s.blank()
-	} else {
-		s.body(grey + "This disk has no recognisable partition table." + reset)
+		s.body("Update it to refresh the system files from this medium, or erase")
+		s.body("the whole disk and install from scratch.")
+		s.blank()
+		s.menuStart()
+		switch s.menu([]string{"Update it (keep my files)", "Erase and install", "Cancel"}, 0) {
+		case 0:
+			update = true
+		case 1:
+			update = false
+		default:
+			return -2
+		}
 	}
-	s.body("Continue?")
-	s.blank()
-	s.menuStart()
-	if s.menu([]string{"Cancel", "Erase and install"}, 0) != 1 {
-		return -2
+
+	if !update {
+		s.clearBody()
+		s.frame("Confirm", "step 2/4", "")
+		s.body("%sAbout to erase %s (%s)%s", red, d.Dev, humanSize(d.Size), reset)
+		s.blank()
+		if has, detail := readMBR(d.Dev); has {
+			s.body("%sThe disk already carries a partition table:%s", red, reset)
+			for _, l := range strings.Split(detail, "\n") {
+				s.body("  %s", l)
+			}
+			s.blank()
+		} else {
+			s.body(grey + "This disk has no recognisable partition table." + reset)
+		}
+		s.body("Continue?")
+		s.blank()
+		s.menuStart()
+		if s.menu([]string{"Cancel", "Erase and install"}, 0) != 1 {
+			return -2
+		}
 	}
 
 	s.clearBody()
@@ -288,9 +315,15 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	s.clearBody()
 	s.frame("Summary", "step 4/4", "")
 	s.body("Target disk    %s%s  %s", bold, d.Dev, humanSize(d.Size))
-	s.body("Partition    %s1, from sector %d to the end, type 0x83", d.Dev, partStartLBA)
-	s.body("Filesystem   ext2 (Silicrab mkfs.ext2, 4096-byte blocks)")
-	s.body("Bootloader   GRUB, from this medium")
+	if update {
+		s.body("Mode         update in place, nothing is erased")
+		s.body("Keeps        /home, /root, packages, repo config")
+		s.body("Replaces     system files, kernel, GRUB entry")
+	} else {
+		s.body("Partition    %s1, from sector %d to the end, type 0x83", d.Dev, partStartLBA)
+		s.body("Filesystem   ext2 (Silicrab mkfs.ext2, 4096-byte blocks)")
+		s.body("Bootloader   GRUB, from this medium")
+	}
 	s.body("Hostname     %s", host)
 	if pass == "" {
 		s.body("root password  empty, login needs none")
@@ -298,7 +331,11 @@ func diskFlow(s *Screen, cfg installConfig) int {
 		s.body("root password  %s", strings.Repeat("*", len(pass)))
 	}
 	s.blank()
-	s.body("%sNothing can be undone once the install starts.%s", red, reset)
+	if update {
+		s.body("%sThe disk keeps its partition table and its UUID.%s", grey, reset)
+	} else {
+		s.body("%sNothing can be undone once the install starts.%s", red, reset)
+	}
 	s.blank()
 	s.menuStart()
 	if s.menu([]string{"Back", "Start install"}, 0) != 1 {
@@ -312,7 +349,11 @@ func diskFlow(s *Screen, cfg installConfig) int {
 	s.body("Target %s, please wait...", d.Dev)
 	s.blank()
 
-	if err := installToDisk(d.Dev, cfg, func(ok bool, msg string) { s.step(ok, msg) }); err != nil {
+	doIt := installToDisk
+	if update {
+		doIt = installToDiskKeep
+	}
+	if err := doIt(d.Dev, cfg, func(ok bool, msg string) { s.step(ok, msg) }); err != nil {
 		s.blank()
 		s.body("%sInstall failed: %v%s", red, err, reset)
 		s.blank()

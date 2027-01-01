@@ -249,31 +249,16 @@ func (d DepSpec) Satisfies(gotProvVer string) bool {
 	if gotProvVer == "" {
 		return false
 	}
-	if looksDebian(gotProvVer) || looksDebian(d.Ver) {
-		c := debVercmp(gotProvVer, d.Ver)
-		switch d.Op {
-		case "=":
-			return c == 0
-		case ">=":
-			return c >= 0
-		case "<=":
-			return c <= 0
-		case ">":
-			return c > 0
-		case "<":
-			return c < 0
-		}
-		return true
-	}
-	gv, err := ParseVersion(gotProvVer)
-	if err != nil {
-		return false
-	}
-	want, err := ParseVersion(d.Ver)
-	if err != nil {
-		return false
-	}
-	c := gv.Compare(want)
+	/*
+	 * Dependency constraints always compare with dpkg's ordering. Deciding by
+	 * sniffing for "~" or a debian revision misreads ordinary Debian versions
+	 * such as "7.7+5build4" against "7.7+5" and invents conflicts: xkb-data
+	 * declares Breaks: x11-xkb-utils (<< 7.7+5) and the jammy build is newer,
+	 * not older. Debian ordering is a superset of the others (Version.Compare
+	 * relies on the same fact for cross-format pairs), so it is the right rule
+	 * for every constraint that arrives from a repository.
+	 */
+	c := debVercmp(gotProvVer, d.Ver)
 	switch d.Op {
 	case "=":
 		return c == 0

@@ -17,6 +17,7 @@ const (
 	pageTarget
 	pageDisk
 	pageConfirm
+	pageUpdate
 	pageSettings
 	pageSummary
 	pageInstall
@@ -31,7 +32,7 @@ const (
 )
 
 type keyEvent struct {
-	code uint16
+	code  uint16
 	shift bool
 }
 
@@ -44,15 +45,20 @@ type guiApp struct {
 	disks []Disk
 	cfg   installConfig
 
-	useDisk  int  // index into disks
-	toCont   bool // target: container instead of disk
+	useDisk int  // index into disks
+	toCont  bool // target: container instead of disk
+	// existing[i] says disks[i] already carries a Silicrab root; updateMode
+	// records what the user picked for the disk being installed to.
+	existing    []ExistingRoot
+	hasExisting []bool
+	updateMode  bool
 
-	host string
-	pass string
+	host  string
+	pass  string
 	focus int // 0 hostname, 1 password
 
-	logLines []string
-	pct      int
+	logLines   []string
+	pct        int
 	installing bool
 	installCh  chan installEvent
 	instErr    error
@@ -306,14 +312,18 @@ func (g *guiApp) paint() {
 		}, g.sel)
 
 	case pageDisk:
-		g.chrome("Select a disk", "The whole disk will be formatted. Everything on it is lost.", "enter select   esc back")
+		g.chrome("Select a disk", "A disk with Silicrab on it can be updated instead of erased.", "enter select   esc back")
 		items := make([]item, 0, len(g.disks)+1)
-		for _, d := range g.disks {
+		for i, d := range g.disks {
 			usb := ""
 			if d.Removable {
 				usb = "  removable"
 			}
-			items = append(items, item{d.Dev, humanSize(d.Size) + "   " + d.Model + usb})
+			note := ""
+			if i < len(g.hasExisting) && g.hasExisting[i] {
+				note = "  silicrab"
+			}
+			items = append(items, item{d.Dev, humanSize(d.Size) + "   " + d.Model + usb + note})
 		}
 		if len(g.disks) == 0 {
 			// Nothing to choose from: a one-item list would put a highlight bar
@@ -349,6 +359,23 @@ func (g *guiApp) paint() {
 			"The partition table is rewritten from sector zero.", colDim)
 		g.listAt([]item{{"Erase and install", "write the system now"}, {"Cancel", "go back"}}, g.sel, cy+270)
 
+	case pageUpdate:
+		e := g.existingOf(g.useDisk)
+		g.chrome("Silicrab is already here", "Update it, or start over?", "enter select   esc back")
+		_, cy, _, _ := g.layout()
+		name := e.Ver
+		if name == "" {
+			name = "Silicrab Linux"
+		}
+		cv.Text(g.cx(), cy+124, sizeBody, name+" on "+e.Part, colInk)
+		cv.Text(g.cx(), cy+124+cv.LineHeight(sizeBody)+10, sizeSmall,
+			"Found by the ext2 label \"silicrab\"; nothing was changed yet.", colDim)
+		g.listAt([]item{
+			{"Update it", "refresh the system files, keep your files and packages"},
+			{"Erase and install", "partition table rewritten, everything is lost"},
+			{"Cancel", "go back"},
+		}, g.sel, cy+240)
+
 	case pageSettings:
 		g.chrome("System settings", "Name the machine and decide about the root password.", "tab next   enter continue")
 		_, cy, _, _ := g.layout()
@@ -358,7 +385,11 @@ func (g *guiApp) paint() {
 
 	case pageSummary:
 		d := g.disk()
-		g.chrome("Ready to install", "Check this, then write it.", "enter install   esc back")
+		if g.updateMode {
+			g.chrome("Ready to update", "Check this, then write it.", "enter install   esc back")
+		} else {
+			g.chrome("Ready to install", "Check this, then write it.", "enter install   esc back")
+		}
 		_, cy, _, _ := g.layout()
 		rows := [][2]string{
 			{"Target disk", d.Dev + "  " + humanSize(d.Size)},
@@ -368,15 +399,33 @@ func (g *guiApp) paint() {
 			{"Hostname", g.host},
 			{"root password", map[bool]string{true: "none", false: "set"}[g.pass == ""]},
 		}
+		if g.updateMode {
+			rows = [][2]string{
+				{"Target disk", d.Dev + "  " + humanSize(d.Size)},
+				{"Mode", "update in place, nothing is erased"},
+				{"Keeps", "/home, /root, packages, repo config"},
+				{"Replaces", "system files, kernel, GRUB entry"},
+				{"Hostname", g.host},
+				{"root password", map[bool]string{true: "none", false: "set"}[g.pass == ""]},
+			}
+		}
 		for i, r := range rows {
 			y := cy + 150 + i*38
 			cv.Text(g.cx(), y, sizeSmall, r[0], colDim)
 			cv.Text(g.cx()+170, y, sizeBody, r[1], colBody)
 		}
-		g.button(cv.W-80, cy+g.layout3()-56, "Write to disk", true)
+		label := "Write to disk"
+		if g.updateMode {
+			label = "Update this disk"
+		}
+		g.button(cv.W-80, cy+g.layout3()-56, label, true)
 
 	case pageInstall:
-		g.chrome("Installing", "Writing the system to disk.", "")
+		if g.updateMode {
+			g.chrome("Updating", "Refreshing the system on disk, your files stay.", "")
+		} else {
+			g.chrome("Installing", "Writing the system to disk.", "")
+		}
 		_, cy, _, _ := g.layout()
 		bw := g.cw() - 100
 		cv.RoundRect(g.cx(), cy+160, bw, 16, 8, Color{0x20, 0x28, 0x33})
@@ -397,7 +446,11 @@ func (g *guiApp) paint() {
 		_, cy, _, _ := g.layout()
 		cv.RoundRect(g.cx(), cy+150, 44, 44, 12, colOk)
 		g.tick(g.cx()+11, cy+160, 22, Color{0x06, 0x14, 0x10})
-		cv.Text(g.cx()+60, cy+156, sizeBody, "Silicrab Linux is on "+g.disk().Dev, colInk)
+		what := "Silicrab Linux is on "
+		if g.updateMode {
+			what = "Silicrab Linux is updated on "
+		}
+		cv.Text(g.cx()+60, cy+156, sizeBody, what+g.disk().Dev, colInk)
 		cv.Text(g.cx(), cy+220, sizeBody, "Remove the medium and boot the machine; GRUB starts it.", colBody)
 		cv.Text(g.cx(), cy+254, sizeSmall, "hostname  "+g.host+"    login  root", colDim)
 		g.button(g.cv.W-80, cy+g.layout3()-56, "Power off", true)
@@ -454,6 +507,33 @@ func (g *guiApp) field(x, y int, label, value string, active bool) {
 		cx := x + 14 + TextWidth(sizeBody, value)
 		g.cv.RoundRect(cx+1, y+32, 2, 22, 1, colBrand)
 	}
+}
+
+// detectInstalls looks for a Silicrab root on every disk once, when the target
+// list is built. Reading a superblock is a 1 KiB read, so this costs nothing and
+// the disk list can say which disks are updatable instead of only "erase".
+func (g *guiApp) detectInstalls() {
+	g.existing = make([]ExistingRoot, len(g.disks))
+	g.hasExisting = make([]bool, len(g.disks))
+	for i, d := range g.disks {
+		if e, ok := findExistingRoot(d); ok {
+			g.existing[i] = e
+			g.hasExisting[i] = true
+		}
+	}
+}
+
+// existingOf is the detected install on disk i, zero when there is none.
+func (g *guiApp) existingOf(i int) ExistingRoot {
+	if i >= 0 && i < len(g.existing) {
+		return g.existing[i]
+	}
+	return ExistingRoot{}
+}
+
+// hasInstallOn reports whether disk i already carries Silicrab.
+func (g *guiApp) hasInstallOn(i int) bool {
+	return i >= 0 && i < len(g.hasExisting) && g.hasExisting[i]
 }
 
 func (g *guiApp) disk() Disk {
@@ -534,6 +614,8 @@ func (g *guiApp) clampSel() {
 		n = len(g.disks) + 1
 	case pageConfirm:
 		n = 2
+	case pageUpdate:
+		n = 3
 	}
 	if n > 0 && g.sel >= n {
 		g.sel = n - 1
@@ -551,7 +633,13 @@ func (g *guiApp) back() {
 		g.page = pageTarget
 	case pageConfirm:
 		g.page = pageDisk
+	case pageUpdate:
+		g.page = pageDisk
 	case pageSettings:
+		if g.updateMode {
+			g.page = pageUpdate
+			return
+		}
 		g.page = pageDisk
 	case pageSummary:
 		g.page = pageSettings
@@ -583,6 +671,12 @@ func (g *guiApp) enter() {
 	case pageDisk:
 		if g.sel < len(g.disks) {
 			g.useDisk = g.sel
+			g.updateMode = false
+			if g.hasInstallOn(g.useDisk) {
+				g.page = pageUpdate
+				g.sel = 0
+				return
+			}
 			g.page = pageConfirm
 			g.sel = 1 // land on Cancel, as the text installer does
 		} else {
@@ -594,6 +688,20 @@ func (g *guiApp) enter() {
 			g.sel = 0
 		} else {
 			g.page = pageDisk
+		}
+	case pageUpdate:
+		switch g.sel {
+		case 0:
+			g.updateMode = true
+			g.page = pageSettings
+			g.sel = 0
+		case 1:
+			g.updateMode = false
+			g.page = pageConfirm
+			g.sel = 1
+		default:
+			g.page = pageDisk
+			g.sel = 0
 		}
 	case pageSettings:
 		if strings.TrimSpace(g.host) == "" {
@@ -633,9 +741,12 @@ func (g *guiApp) startInstall() {
 			}
 		}
 		var err error
-		if g.toCont {
+		switch {
+		case g.toCont:
 			err = installToContainer("/root/container", cfg, log)
-		} else {
+		case g.updateMode:
+			err = installToDiskKeep(dev, cfg, log)
+		default:
 			err = installToDisk(dev, cfg, log)
 		}
 		g.installCh <- installEvent{pct: 100, err: err}
@@ -658,7 +769,7 @@ func step(format string, a ...any) {
 // VT_IOCTL numbers the installer needs to own the panel (same values as sx's
 // fbterm).
 const (
-	kdSetMode  = 0x4B3A
+	kdSetMode = 0x4B3A
 )
 
 func guiMain(cfg installConfig) int {
@@ -708,6 +819,7 @@ func guiMain(cfg installConfig) int {
 	// frame: a repaint then happens all at once instead of being watched.
 	back := memCanvas(cv.W, cv.H)
 	g := &guiApp{cv: back, fb: cv, kb: kb, cfg: cfg, host: cfg.Hostname, disks: listDisks()}
+	g.detectInstalls()
 	if g.host == "" {
 		g.host = "silicrab"
 	}
@@ -818,10 +930,20 @@ func renderPage(name string, w, h int) *Canvas {
 		g.page, g.sel = pageTarget, 0
 	case "disk":
 		g.page, g.sel = pageDisk, 0
+		g.existing = []ExistingRoot{{Part: "/dev/sda1", Label: "silicrab", Ver: "Silicrab Linux 0.1 \"SiC\""}, {}}
+		g.hasExisting = []bool{true, false}
 	case "disk-empty":
 		g.page, g.sel, g.disks = pageDisk, 0, nil
 	case "confirm":
 		g.page, g.sel = pageConfirm, 0
+	case "update":
+		g.page, g.sel, g.useDisk = pageUpdate, 0, 0
+		g.existing = []ExistingRoot{{Part: "/dev/sda1", Label: "silicrab", Ver: "Silicrab Linux 0.1 \"SiC\""}}
+		g.hasExisting = []bool{true}
+	case "summary-update":
+		g.page, g.sel, g.useDisk, g.updateMode = pageSummary, 0, 0, true
+		g.existing = []ExistingRoot{{Part: "/dev/sda1", Label: "silicrab"}}
+		g.hasExisting = []bool{true}
 	case "settings":
 		g.page, g.sel = pageSettings, 0
 	case "summary":
