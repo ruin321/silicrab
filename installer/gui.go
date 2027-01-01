@@ -447,10 +447,13 @@ func (g *guiApp) key(k keyEvent) {
 			g.focus = 1 - g.focus
 			return
 		}
-		if g.sel > 0 {
-			g.sel--
-		}
-		if k.code == 108 {
+		// the down handler used to decrement and then increment again, so the
+		// cursor never moved once it was past the first item
+		if k.code == 103 {
+			if g.sel > 0 {
+				g.sel--
+			}
+		} else {
 			g.sel++
 		}
 		g.clampSel()

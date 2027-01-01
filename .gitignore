@@ -6,3 +6,5 @@
 /lfs/sources/
 /lfs/work/
 /.lfs-build/
+/userland/font.bin
+/userland/userland

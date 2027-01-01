@@ -71,6 +71,15 @@ func cmdInit(args []string) int {
 		say("silicrab init: installer left, dropping to the shell")
 	}
 
+	// A framebuffer is worth more than the kernel's text console: sx draws its
+	// own terminal there (own font, own grid that fits the panel, zoom, scroll
+	// back). Only fall through to fbcon when the panel is unusable.
+	if hasPanel() {
+		if code := runFramebufferConsole(); code >= 0 {
+			return code
+		}
+	}
+
 	if isTTY(os.Stdin) {
 		return runShell()
 	}
@@ -153,6 +162,17 @@ func runShell() int {
 	say("silicrab init: shell exited, respawning")
 	time.Sleep(time.Second)
 	return runShell()
+}
+
+// hasPanel reports whether a framebuffer can be drawn on. It does not require
+// evdev: the terminal reads keys from the VT, not from input devices.
+func hasPanel() bool {
+	f, err := os.OpenFile("/dev/fb0", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
 }
 
 func mountAll() {

@@ -28,7 +28,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cpio xz-utils build-essential flex bison bc libelf-dev libssl-dev \
-            grub-pc-bin grub-common
+            grub-pc-bin grub-common \
+            python3-pil fonts-dejavu-core fonts-noto-cjk
 
       - name: build scrab (static)
         working-directory: scrab
