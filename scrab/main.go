@@ -479,6 +479,11 @@ func cmdInstall(cfg *Config, targets []string, opts installOpts) error {
 		}
 		sort.Strings(names)
 		info("provided by Silicrab itself, not imported: %s", strings.Join(names, ", "))
+		if !cfg.AllowProtected {
+			// Silently dropping these is what turns into "installed fine, then
+			// every binary dies with ENOENT"; say what it costs and how to opt in.
+			warn("these are core components: foreign binaries that link them will not run until this rootfs has its own build of them (or you pass --allow-protected)")
+		}
 	}
 	if len(plan.Entries) == 0 {
 		info("nothing to do")
@@ -517,8 +522,12 @@ func cmdInstall(cfg *Config, targets []string, opts installOpts) error {
 	if !rootHasLibc(cfg) {
 		// Do not let "transaction finished" read as "you have working programs":
 		// the warnings above already named the loaders that are missing, this
-		// line explains why they are missing at all.
+		// line explains why they are missing at all -- and, more importantly,
+		// how to get out of it without guessing, because libc6 is a protected
+		// component and a plain `install libc6` gets refused.
 		fmt.Printf("note: this rootfs has no C library, so foreign ELF binaries were installed but cannot run yet\n")
+		fmt.Printf("note: libc6 is a core component, so it is never pulled in automatically; to take the distribution's copy anyway:\n")
+		fmt.Printf("      scrab install libc6 --from <repo> --allow-protected\n")
 	}
 	return nil
 }
