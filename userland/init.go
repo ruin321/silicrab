@@ -61,7 +61,11 @@ func cmdInit(args []string) int {
 	// shell.
 	installMode := cmdlineValue("sx.install")
 
-	if canGraphical() && installMode != "off" {
+	_, installerErr := os.Stat("/sbin/silicrab-install")
+	if installerErr != nil {
+		say("silicrab init: no installer on this medium, going straight to the shell")
+	}
+	if installerErr == nil && canGraphical() && installMode != "off" {
 		installerArgs := []string{"--gui"}
 		if installMode == "text" {
 			installerArgs = nil
@@ -471,6 +475,13 @@ var bootLogPath = "/boot.log"
 func say(msg string) {
 	line := ":: " + msg
 	fmt.Fprintln(os.Stdout, line)
+	// While fbcon is unbound the VT console is a dummy and stdout goes
+	// nowhere, so mirror onto the serial port: that is the only channel a
+	// frozen screen still leaves open.
+	if f, err := os.OpenFile("/dev/ttyS0", os.O_WRONLY, 0); err == nil {
+		fmt.Fprintf(f, "\r\n%s\r\n", line)
+		f.Close()
+	}
 	if f, err := os.OpenFile(bootLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 		fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), line)
 		f.Close()
