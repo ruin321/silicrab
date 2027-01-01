@@ -129,6 +129,11 @@ echo ":: building OpenSSL $OPENSSL_V for $ARCH"
 rm -rf "$stage"/usr/lib/*.a "$stage"/usr/lib/audit "$stage"/usr/lib/gconv/gconv-modules.d \
        "$stage"/usr/share/man "$stage"/usr/share/doc "$stage"/usr/share/info \
        "$stage"/usr/lib/engines-3 "$stage"/usr/lib/ossl-modules "$stage"/usr/lib/pkgconfig
+# Headers and the locale sources are for building, and 0.1 has no compiler
+# (gcc/binutils are protected core components), so they would only make the
+# live image 30 MiB bigger. /usr/lib/gconv stays: without it iconv and file name
+# handling cannot leave UTF-8.
+rm -rf "$stage"/usr/include "$stage"/usr/share/i18n "$stage"/usr/share/locale
 # ldconfig has no job here (no cache) but the tool is useful, and makedb is not.
 keep="$stage/usr/bin"
 for f in "$keep"/*; do
