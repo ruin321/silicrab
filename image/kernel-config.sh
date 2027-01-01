@@ -55,7 +55,16 @@ scripts/config --enable FB_EFI
 scripts/config --enable FRAMEBUFFER_CONSOLE
 scripts/config --enable FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
 scripts/config --enable DUMMY_CONSOLE
-scripts/config --enable FONT_8X16
+# Font symbols are lower-case in Kconfig (FONT_8x16, FONT_TER16x32), so the
+# all-caps spelling is accepted by scripts/config and then dropped without a
+# word.  8x16 at 1024x768 is tiny; the text console asks for Terminus 16x32 via
+# fbcon=font:TER16x32 on the kernel command line.
+scripts/config --enable FONT_SUPPORT
+scripts/config --enable FONTS
+scripts/config --enable FONT_8x16
+# FONT_TER16x32 has to be flipped by hand (scripts/config quietly ignores the
+# lower-case name), and only after the first olddefconfig: the line does not
+# even exist in .config while FONTS is still off.  See the tail of this file.
 # Diagnostic output has to survive a console that never finishes taking over:
 # earlyprintk writes through the firmware (EFI) or the UART before printk's
 # consoles exist at all, which is how we find out where a silent boot stops.
@@ -113,4 +122,8 @@ scripts/config --enable ISO9660_FS
 scripts/config --enable KALLSYMS
 scripts/config --enable JUMP_LABEL
 scripts/config --enable CRC32 2>/dev/null || true
+make olddefconfig
+# Second pass: the Terminus font only shows up in .config once FONTS is on,
+# which happens during the olddefconfig above.  Flip it, then settle again.
+sed -i 's/^# CONFIG_FONT_TER16x32 is not set$/CONFIG_FONT_TER16x32=y/' .config
 make olddefconfig

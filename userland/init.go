@@ -57,11 +57,17 @@ func cmdInit(args []string) int {
 	// gets a chance to paint.
 	if canGraphical() {
 		say("silicrab init: starting the graphical installer")
+		// fbcon still owns this framebuffer. Its blinking block cursor keeps
+		// being painted into the cell where the shell's prompt was last seen,
+		// which shows up as a flapping character over the installer's pixels.
+		// Unbind it for the duration and hand the panel back afterwards.
+		fbconBind(false)
 		c := exec.Command("/sbin/silicrab-install", "--gui")
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := c.Run(); err != nil {
 			say("silicrab init: graphical installer: " + err.Error())
 		}
+		fbconBind(true)
 		say("silicrab init: installer left, dropping to the shell")
 	}
 
@@ -104,6 +110,31 @@ func canGraphical() bool {
 	}
 	say("silicrab init: framebuffer console ready")
 	return true
+}
+
+// fbconBind attaches or detaches the framebuffer console driver. While the
+// graphical installer owns the screen, vtcon's fbcon must not draw: its cursor
+// blink paints a character cell on top of the installer every 400ms.
+func fbconBind(bind bool) {
+	// cursor blink off as well, for anything that rebinds behind our back
+	_ = os.WriteFile("/sys/class/graphics/fbcon/cursor_blink", []byte("0"), 0644)
+	ents, _ := filepath.Glob("/sys/class/vtconsole/vtcon*")
+	val := []byte("0")
+	if bind {
+		val = []byte("1")
+	}
+	for _, e := range ents {
+		name, err := os.ReadFile(e + "/name")
+		if err != nil {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(string(name)), "frame buffer") {
+			continue
+		}
+		if err := os.WriteFile(e+"/bind", val, 0644); err != nil {
+			say("silicrab init: " + e + "/bind: " + err.Error())
+		}
+	}
 }
 
 func runShell() int {

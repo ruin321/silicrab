@@ -40,31 +40,31 @@ terminal_output gfxterm
 
 # The default entry boots quietly: a medium that scrolls initcall_debug output
 # over the screen only to have the installer paint over it looks like a fault.
-# fbcon=nodefer lets fbcon take the console immediately, so if anything does go
+# fbcon=nodefer fbcon=font:TER16x32 lets fbcon take the console immediately, so if anything does go
 # wrong the message is on the panel instead of lost in a graphics mode.
 # The diagnostics entries below keep loglevel 8 + initcall_debug for that job.
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet loglevel=3 fbcon=nodefer
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet loglevel=3 consoleblank=0 fbcon=nodefer fbcon=font:TER16x32
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
 menuentry "Silicrab Linux 0.1 (SiC) - live (graphics diagnostics)" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=serial,ttyS0,115200
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=serial,ttyS0,115200 fbcon=font:TER16x32
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
 menuentry "Silicrab Linux 0.1 (SiC) - live (UEFI diagnostics)" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=efi,keep
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug earlyprintk=efi,keep fbcon=font:TER16x32
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
 menuentry "Silicrab Linux 0.1 (SiC) - live (no framebuffer)" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug video=vesafb:off video=efifb:off
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug video=vesafb:off video=efifb:off fbcon=font:TER16x32
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
 menuentry "Silicrab Linux 0.1 (SiC) - live (serial console only)" {
-    linux /boot/bzImage console=ttyS0,115200 ignore_loglevel initcall_debug
+    linux /boot/bzImage console=ttyS0,115200 ignore_loglevel initcall_debug fbcon=font:TER16x32
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 EOF

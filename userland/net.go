@@ -71,7 +71,11 @@ func ensureNetwork() {
 			fixResolver()
 			return
 		}
-		lease, err := dhcpAcquire(iface, 8*time.Second)
+		// Under emulation the NIC only starts its link watchdog once it is
+		// administratively up, and negotiation can take seconds; a discover sent
+		// into a carrierless port is simply lost, so wait for the carrier first.
+		waitCarrier(iface, 12*time.Second)
+		lease, err := dhcpAcquire(iface, 15*time.Second)
 		if err != nil {
 			continue
 		}
@@ -119,6 +123,8 @@ func htons(v uint16) uint16 { return v<<8 | v>>8 }
 const (
 	siocgifindex  = 0x8933
 	siocgifhwaddr = 0x8927
+	siocgifflags  = 0x8913
+	siocsifflags  = 0x8914
 )
 
 // ifaceNet reads an interface's index and hardware address with ioctl. Calling
@@ -153,9 +159,54 @@ func ifaceNet(iface string) (int, net.HardwareAddr, error) {
 	return index, mac, nil
 }
 
+// waitCarrier blocks until /sys/class/net/<iface>/carrier reads 1, the link is
+// administratively down, or the deadline passes.
+func waitCarrier(iface string, timeout time.Duration) bool {
+	path := "/sys/class/net/" + iface + "/carrier"
+	deadline := time.Now().Add(timeout)
+	for {
+		if b, err := os.ReadFile(path); err == nil && len(b) > 0 && b[0] == '1' {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// setIfaceUp raises IFF_UP. A freshly probed interface is administratively
+// down, and the kernel drops sends on a down interface, so a DHCP discover sent
+// first simply never leaves the box -- which is what "no DHCP answer" was.
+func setIfaceUp(iface string) error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+
+	var ifr [32]byte
+	copy(ifr[:16], iface)
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd),
+		uintptr(siocgifflags), uintptr(unsafePointer(&ifr))); errno != 0 {
+		return fmt.Errorf("SIOCGIFFLAGS %s: %w", iface, errno)
+	}
+	flags := binary.LittleEndian.Uint16(ifr[16:18])
+	flags |= 0x1 // IFF_UP
+	binary.LittleEndian.PutUint16(ifr[16:18], flags)
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd),
+		uintptr(siocsifflags), uintptr(unsafePointer(&ifr))); errno != 0 {
+		return fmt.Errorf("SIOCSIFFLAGS %s: %w", iface, errno)
+	}
+	return nil
+}
+
 func dhcpAcquire(iface string, timeout time.Duration) (*dhcpLease, error) {
 	idx, mac, err := ifaceNet(iface)
 	if err != nil {
+		return nil, err
+	}
+	if err := setIfaceUp(iface); err != nil {
 		return nil, err
 	}
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons(0x0800)))

@@ -37,6 +37,17 @@ done
 ln -sf sx "$stage/bin/sh"
 ln -sf ../bin/sx "$stage/sbin/init"
 
+# TLS trust store: without /etc/ssl/certs every https repository dies with
+# `x509: certificate signed by unknown authority`, which is what the live image
+# did until now (build-rootfs.sh had the bundle, this path did not).
+CA_BUNDLE=${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+mkdir -p "$stage/etc/ssl/certs"
+if [ -r "$CA_BUNDLE" ]; then
+    install -m644 "$CA_BUNDLE" "$stage/etc/ssl/certs/ca-certificates.crt"
+else
+    echo "warning: no CA bundle at $CA_BUNDLE -- https repositories will not verify" >&2
+fi
+
 # package manager config points at the local repo baked into the image
 install -m644 "$here/scrab.toml" "$stage/etc/scrab/scrab.toml"
 
