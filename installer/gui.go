@@ -680,6 +680,13 @@ func guiMain(cfg installConfig) int {
 			dirty = false
 		}
 	}
+	if g.page != pageDone {
+		// "Quit -- leave the installer" is not "the install finished": the caller
+		// used to treat both as a successful run and powered the machine off, so
+		// leaving the installer killed the live medium instead of dropping to the
+		// shell (where the framebuffer terminal lives).
+		return 1
+	}
 	return 0
 }
 

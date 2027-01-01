@@ -66,6 +66,7 @@ func main() {
 			if rc == 0 {
 				powerOff()
 			}
+			// rc == 1: the user left the installer, so init drops to the shell
 			return
 		}
 		fmt.Fprintln(os.Stderr, "silicrab-install: framebuffer unusable, using the text installer")

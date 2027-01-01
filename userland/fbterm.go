@@ -15,8 +15,9 @@ package main
 // editor keeps working unchanged: it asks TIOCGWINSZ and gets our grid.
 //
 // The kernel console is put in KD_GRAPHICS mode while we own the panel, so kernel
-// messages (and a panic dump) do not appear here: the live medium's GRUB menu has
-// "no framebuffer" and "serial console only" entries for exactly that case.
+// messages (and a panic dump) do not appear here. F10 hands the panel back to
+// fbcon for good and lets init drop to the kernel console shell; the GRUB menu's
+// "no framebuffer" and "serial console only" entries do the same from the start.
 
 import (
 	"bytes"
@@ -436,7 +437,9 @@ type fterm struct {
 	sb     [][]cell // scrollback, oldest first
 	sbOff  int      // lines scrolled back from the live screen
 	dirty  []bool
-	cursor bool
+	cursor bool // blinking block cursor
+	leave  bool // F10: give the panel back to the kernel console for good
+	kb     *term
 	mu     sync.Mutex
 }
 
@@ -1181,17 +1184,21 @@ func runFramebufferConsole() int {
 
 	t := newFTerm(fb, ttyFile)
 	kb := newTerm(ttyFile, ttyFile)
+	t.kb = kb
 	if err := kb.setRaw(); err != nil {
 		say("console: raw mode: " + err.Error())
 	}
 	defer func() {
 		text := int32(kdText)
 		_ = ioctlPtr(int(ttyFile.Fd()), kdsetmode, unsafe.Pointer(&text))
+		kb.restore()
 	}()
 
 	for {
 		if code := t.run(); code >= 0 {
 			return code
+		} else if code == -2 {
+			return -1
 		}
 		// the shell exited: init would respawn it, do the same here so the
 		// panel keeps the terminal instead of dropping back to fbcon
@@ -1244,6 +1251,10 @@ func (t *fterm) run() int {
 	keys := make(chan []byte, 64)
 	go func() {
 		for {
+			if t.leave {
+				close(keys)
+				return
+			}
 			buf := make([]byte, 256)
 			n, err := t.tty.Read(buf)
 			if n > 0 {
@@ -1272,6 +1283,19 @@ func (t *fterm) run() int {
 	dirty := true
 
 	for {
+			if t.leave {
+			// Hand the panel back for real: KD_TEXT plus a rebind, then tell init
+			// to stop using this terminal. fbcon repaints from its own buffer, so
+			// kernel messages (a panic dump included) become readable again.
+			text := int32(kdText)
+			_ = ioctlPtr(int(t.tty.Fd()), kdsetmode, unsafe.Pointer(&text))
+			// give the tty back in cooked mode, or the console shell that takes
+			// over would be reading raw bytes and echo nothing
+			t.kb.restore()
+			fbconBind(false)
+			fbconBind(true)
+			return -2
+		}
 		select {
 		case data, ok := <-out:
 			if !ok {
@@ -1308,8 +1332,8 @@ func (t *fterm) run() int {
 }
 
 // handleKeys forwards everything to the shell except the keys that belong to the
-// terminal itself: F11/F12 zoom, F8 re-fits the grid to the panel, and
-// Shift+PgUp/PgDn walk the scrollback.
+// terminal itself: F11/F12 zoom, F8 re-fits the grid to the panel, Shift+PgUp/PgDn
+// walk the scrollback, and F10 leaves the terminal for the kernel console.
 func (t *fterm) handleKeys(b []byte) []byte {
 	type binding struct {
 		seq  string
@@ -1321,6 +1345,7 @@ func (t *fterm) handleKeys(b []byte) []byte {
 		{"\x1b[5;2~", func() { t.scrollBack(t.rows / 2) }},        // Shift+PgUp
 		{"\x1b[6;2~", func() { t.scrollBack(-t.rows / 2) }},       // Shift+PgDn
 		{"\x1b[19~", func() { t.bestFit() }},                     // F8: back to the fitted size
+		{"\x1b[21~", func() { t.leave = true }},                  // F10: kernel console
 	}
 	for {
 		matched := false
