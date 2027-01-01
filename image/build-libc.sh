@@ -30,6 +30,14 @@ GLIBC_V=${GLIBC_V:-2.39}
 OPENSSL_V=${OPENSSL_V:-3.0.15}
 KERNEL_V=${KERNEL_V:-6.6}
 
+tarball_out="$out/silicrab-libc-0.1-$ARCH.tar.xz"
+# The build takes a while, so an existing tarball is reused (REBUILD=1 forces a
+# fresh one). CI caches it across runs; a local run reuses it after the first.
+if [ -f "$tarball_out" ] && [ "${REBUILD:-0}" != "1" ]; then
+    echo ":: reusing $(basename "$tarball_out") (REBUILD=1 to rebuild)"
+    exit 0
+fi
+
 mkdir -p "$out" "$WORK/src"
 
 # ---- sources -------------------------------------------------------------
@@ -130,7 +138,7 @@ for f in "$keep"/*; do
     esac
 done
 
-tarball="$out/silicrab-libc-0.1-$ARCH.tar.xz"
+tarball="$tarball_out"
 echo ":: packing $tarball"
 tar -C "$stage" --owner=0 --group=0 -cJf "$tarball" .
 ls -l "$tarball"

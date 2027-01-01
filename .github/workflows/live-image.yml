@@ -37,6 +37,23 @@ jobs:
       - name: build userland sx (amd64 + arm64)
         run: ./userland/build.sh
 
+      - name: cache libc build
+        id: libc-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            image/out/silicrab-libc-0.1-x86_64.tar.xz
+            /home/runner/libc-work
+          key: libc-glibc2.39-openssl3.0.15-${{ hashFiles('image/build-libc.sh') }}
+
+      - name: build C library and TLS stack (glibc + OpenSSL)
+        # The distro ships a C library it compiled itself: without one, every
+        # package installed from a deb/arch repository lands fine and fails to
+        # exec with ENOENT on /lib64/ld-linux-x86-64.so.2.
+        env:
+          WORK: /home/runner/libc-work
+        run: ./image/build-libc.sh image/out
+
       - name: build container rootfs (x86_64 + aarch64)
         run: |
           GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /tmp/arm64/scrab ./scrab 2>/dev/null             || (cd scrab && GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /tmp/arm64/scrab .)
@@ -146,6 +163,9 @@ jobs:
             echo 'helloapp'
             sleep 1
             echo 'scrab check'
+            sleep 1
+            echo 'scrab info glibc'
+            sleep 1
             sleep 1 ) | timeout 120 qemu-system-x86_64 \
               -kernel image/out/bzImage -initrd image/out/silicrab-initramfs.cpio.gz \
               -append "console=ttyS0 quiet" -m 256M -smp 1 -nographic -no-reboot \
@@ -154,6 +174,7 @@ jobs:
           grep -q "Hello from Silicrab Linux" boot.log
           grep -q "transaction finished: 2 package(s)" boot.log
           grep -q "all installed files match the database" boot.log
+          grep -q "Provided as    : glibc" boot.log
 
       # A graphical installer only counts as working if the picture comes off
       # the emulated screen, so grab it here through OVMF: efifb takes its
