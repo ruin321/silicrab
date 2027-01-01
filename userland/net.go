@@ -116,8 +116,45 @@ func htons(v uint16) uint16 { return v<<8 | v>>8 }
 
 // ---- DHCP ----
 
+const (
+	siocgifindex  = 0x8933
+	siocgifhwaddr = 0x8927
+)
+
+// ifaceNet reads an interface's index and hardware address with ioctl. Calling
+// net.InterfaceByName would do the same thing, but it resolves interfaces
+// through netlink and on a kernel this small that lookup fails outright
+// ("route ip+net: no such network interface") while /sys/class/net/eth0 is
+// plainly present -- the interface is there, only the lookup is not.
+func ifaceNet(iface string) (int, net.HardwareAddr, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer syscall.Close(fd)
+
+	var ifr [32]byte
+	copy(ifr[:16], iface)
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd),
+		uintptr(siocgifindex), uintptr(unsafePointer(&ifr))); errno != 0 {
+		return 0, nil, fmt.Errorf("SIOCGIFINDEX %s: %w", iface, errno)
+	}
+	index := int(int32(binary.LittleEndian.Uint32(ifr[16:20])))
+
+	// struct ifreq again: name[16], then a sockaddr whose family is at 16 and
+	// whose data starts at 18 -- where an ethernet address lives.
+	var hw [32]byte
+	copy(hw[:16], iface)
+	mac := net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd),
+		uintptr(siocgifhwaddr), uintptr(unsafePointer(&hw))); errno == 0 {
+		mac = net.HardwareAddr(append([]byte(nil), hw[18:24]...))
+	}
+	return index, mac, nil
+}
+
 func dhcpAcquire(iface string, timeout time.Duration) (*dhcpLease, error) {
-	ifc, err := net.InterfaceByName(iface)
+	idx, mac, err := ifaceNet(iface)
 	if err != nil {
 		return nil, err
 	}
@@ -127,18 +164,17 @@ func dhcpAcquire(iface string, timeout time.Duration) (*dhcpLease, error) {
 	}
 	defer syscall.Close(fd)
 	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
-	_ = syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(0x0800), Ifindex: ifc.Index})
+	_ = syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(0x0800), Ifindex: idx})
 
 	var xid [4]byte
 	_, _ = rand.Read(xid[:])
-	mac := ifc.HardwareAddr
 
 	deadline := time.Now().Add(timeout)
 	sendDiscover := func() {
 		pkt := buildDHCPPacket(mac, xid, dhcpDiscover, nil, nil, nil)
 		dst := &syscall.SockaddrLinklayer{
 			Protocol: htons(0x0800),
-			Ifindex:  ifc.Index,
+			Ifindex:  idx,
 			Halen:    6,
 			Addr:     [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
 		}
@@ -171,7 +207,7 @@ func dhcpAcquire(iface string, timeout time.Duration) (*dhcpLease, error) {
 			req := buildDHCPPacket(mac, xid, dhcpRequest, offer.ip, offer.server, nil)
 			_ = syscall.Sendto(fd, req, 0, &syscall.SockaddrLinklayer{
 				Protocol: htons(0x0800),
-				Ifindex:  ifc.Index,
+				Ifindex:  idx,
 				Halen:    6,
 				Addr:     [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
 			})
@@ -425,7 +461,7 @@ func ioctlIfreq(fd int, req uintptr, iface string, addr net.IP) error {
 
 // addDefaultRoute programs 0.0.0.0/0 via gw dev iface with a netlink message.
 func addDefaultRoute(iface string, gw net.IP) error {
-	ifc, err := net.InterfaceByName(iface)
+	idx, _, err := ifaceNet(iface)
 	if err != nil {
 		return err
 	}
@@ -446,7 +482,7 @@ func addDefaultRoute(iface string, gw net.IP) error {
 	}
 	dst := attr(1 /*RTA_DST*/, []byte{0, 0, 0, 0})
 	gateway := attr(5 /*RTA_GATEWAY*/, gw)
-	oif := attr(4 /*RTA_OIF*/, []byte{byte(ifc.Index), byte(ifc.Index >> 8), byte(ifc.Index >> 16), byte(ifc.Index >> 24)})
+	oif := attr(4 /*RTA_OIF*/, []byte{byte(idx), byte(idx >> 8), byte(idx >> 16), byte(idx >> 24)})
 
 	var payload []byte
 	for _, a := range []nlattr{dst, gateway, oif} {

@@ -68,8 +68,15 @@ scripts/config --enable NET
 scripts/config --enable INET
 scripts/config --enable UNIX
 scripts/config --enable PACKET
+# E1000 sits behind "if NETDEVICES" and "if NET_VENDOR_INTEL": asking for the
+# driver alone leaves olddefconfig free to drop it, which is exactly what it did.
+scripts/config --enable NETDEVICES
+scripts/config --enable NET_VENDOR_INTEL
 scripts/config --enable E1000
+# virtio drivers are gated by VIRTIO_MENU, same story as NET_VENDOR_INTEL.
+scripts/config --enable VIRTIO_MENU
 scripts/config --enable VIRTIO_NET
+scripts/config --enable VIRTIO_BLK
 scripts/config --enable INPUT_EVDEV
 scripts/config --enable BINFMT_ELF
 scripts/config --enable BINFMT_SCRIPT
