@@ -693,6 +693,21 @@ func installToDiskKeep(dev string, cfg installConfig, log func(bool, string)) er
 	defer syscall.Unmount(mnt, 0)
 	say(true, "mounted "+part+", existing filesystem kept")
 
+	// Nothing may move until the filesystem has proved it can take a write and
+	// give it back. An ext2 that saw the machine powered off without sync can
+	// answer lookups with EIO; parking files on such a disk only spreads the
+	// damage, so stop here while everything is still in place.
+	probe := filepath.Join(mnt, ".silicrab-probe")
+	if err := os.WriteFile(probe, []byte("probe"), 0o600); err != nil {
+		return fail("this disk will not take a write (was it powered off before sync?)", err)
+	}
+	if b, err := os.ReadFile(probe); err != nil || string(b) != "probe" {
+		os.Remove(probe)
+		return fail("this disk will not read a file back; it needs e2fsck first", err)
+	}
+	os.Remove(probe)
+	say(true, "wrote and read back a test file: the filesystem is in shape")
+
 	uuid, err := fsUUID(part)
 	if err != nil {
 		return fail("reading filesystem UUID", err)

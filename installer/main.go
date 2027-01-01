@@ -20,6 +20,7 @@ import (
 var (
 	flagAuto      = flag.String("auto", "", "install to this disk without asking (/dev/sda)")
 	flagContainer = flag.String("container", "", "install a container rootfs into this directory")
+	flagAutoUpd   = flag.String("auto-update", "", "refresh this disk in place, keeping user files (/dev/sda)")
 	flagHostname  = flag.String("hostname", "silicrab", "hostname for the installed system")
 	flagPassword  = flag.String("password", "", "root password (empty = no password)")
 	flagYes       = flag.Bool("yes", false, "skip the final confirmation")
@@ -78,6 +79,14 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf(":: install finished: %s (hostname %s)\n", *flagAuto, icfg.Hostname)
+		return
+	}
+	if *flagAutoUpd != "" {
+		if err := installToDiskKeep(*flagAutoUpd, icfg, nil); err != nil {
+			fmt.Fprintf(os.Stderr, "silicrab-install: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf(":: update finished: %s (hostname %s), user files kept\n", *flagAutoUpd, icfg.Hostname)
 		return
 	}
 	if *flagContainer != "" {
