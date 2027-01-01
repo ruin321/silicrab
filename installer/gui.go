@@ -609,23 +609,33 @@ func (g *guiApp) startInstall() {
 	}()
 }
 
+// step prints progress on stderr, which is the console: when this hangs on a
+// machine we do not have, the last line on screen says where.
+func step(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "gui: "+format+"\n", a...)
+}
+
 func guiMain(cfg installConfig) int {
+	step("opening the framebuffer")
 	cv, err := openCanvas("/dev/fb0")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gui: no framebuffer: %v\n", err)
 		return -1
 	}
 	defer cv.Close()
+	step("framebuffer %dx%d %dbpp", cv.W, cv.H, cv.bpp)
 	if !initFonts() {
-		fmt.Fprintf(os.Stderr, "gui: glyph atlas missing\n")
+		step("glyph atlas missing")
 		return -1
 	}
+	step("scanning input devices")
 	kb := openKeyboard()
 	if kb == nil {
 		fmt.Fprintf(os.Stderr, "gui: no keyboard device\n")
 		return -1
 	}
 	defer kb.Close()
+	step("first frame")
 
 	// Everything is painted into a RAM canvas and copied to the panel once per
 	// frame: a repaint then happens all at once instead of being watched.

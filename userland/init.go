@@ -55,19 +55,37 @@ func cmdInit(args []string) int {
 	// A framebuffer is the real console on a live medium: take it before the
 	// isTTY shortcut below, or the greeting shell wins and the installer never
 	// gets a chance to paint.
-	if canGraphical() {
-		say("silicrab init: starting the graphical installer")
+	// The installer can be steered from the kernel command line, so a machine
+	// whose framebuffer path hangs still has a way in: sx.install=text runs the
+	// text installer on the same panel, sx.install=off drops straight to the
+	// shell.
+	installMode := cmdlineValue("sx.install")
+
+	if canGraphical() && installMode != "off" {
+		installerArgs := []string{"--gui"}
+		if installMode == "text" {
+			installerArgs = nil
+			say("silicrab init: starting the text installer (sx.install=text)")
+		} else {
+			say("silicrab init: starting the graphical installer")
+		}
 		// fbcon still owns this framebuffer. Its blinking block cursor keeps
 		// being painted into the cell where the shell's prompt was last seen,
 		// which shows up as a flapping character over the installer's pixels.
-		// Unbind it for the duration and hand the panel back afterwards.
-		fbconBind(false)
-		c := exec.Command("/sbin/silicrab-install", "--gui")
+		// Unbind it for the duration and hand the panel back afterwards - but
+		// only for the GUI installer: the text one draws with plain terminal
+		// output, so unbinding fbcon would paint its UI into nothing.
+		if installMode != "text" {
+			fbconBind(false)
+		}
+		c := exec.Command("/sbin/silicrab-install", installerArgs...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := c.Run(); err != nil {
 			say("silicrab init: graphical installer: " + err.Error())
 		}
-		fbconBind(true)
+		if installMode != "text" {
+			fbconBind(true)
+		}
 		say("silicrab init: installer left, dropping to the shell")
 	}
 
@@ -162,6 +180,20 @@ func runShell() int {
 	say("silicrab init: shell exited, respawning")
 	time.Sleep(time.Second)
 	return runShell()
+}
+
+// cmdlineValue reads key=value from the kernel command line.
+func cmdlineValue(key string) string {
+	b, err := os.ReadFile("/proc/cmdline")
+	if err != nil {
+		return ""
+	}
+	for _, f := range strings.Fields(string(b)) {
+		if v, ok := strings.CutPrefix(f, key+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // hasPanel reports whether a framebuffer can be drawn on. It does not require
