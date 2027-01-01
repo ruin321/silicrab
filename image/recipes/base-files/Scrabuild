@@ -1,0 +1,59 @@
+#!/bin/sh
+# The distro's own base-files. Imported Ubuntu packages depend on base-files
+# (a version of the distro identity, really); this is ours, so the dependency
+# resolves here instead of dragging in Debian's, whose preinst refuses a split
+# /usr -- which this system is on purpose: /bin holds the shell built here.
+# The standard skeleton. Package scripts write logs and lock files here and
+# give up with "no such file or directory" when the directory is missing, so
+# these exist even when nothing else has been installed yet.
+for d in var/log var/spool var/lock var/lib/misc run/lock usr/local/bin usr/local/sbin opt; do
+    install -d "$pkgdir/$d"
+done
+install -d "$pkgdir/etc"
+cat > "$pkgdir/etc/os-release" <<'REL'
+PRETTY_NAME="Silicrab Linux 0.1 (SiC)"
+NAME="Silicrab Linux"
+VERSION_ID="0.1"
+VERSION="0.1 (SiC)"
+VERSION_CODENAME=sic
+ID=silicrab
+ID_LIKE=linux
+HOME_URL="https://silicrab.org/"
+BUG_REPORT_URL="https://github.com/ruin321/silicrab/issues"
+REL
+cat > "$pkgdir/etc/issue" <<'ISSUE'
+Silicrab Linux 0.1 "SiC" \r (\m)
+ISSUE
+# Identity databases. Without /etc/passwd a program that asks the C library
+# "who am I" gets nothing back, and dbus refuses to start with "Could not get
+# password database information".
+cat > "$pkgdir/etc/passwd" <<'PASSWD'
+root:x:0:0:root:/root:/bin/sh
+daemon:x:1:1:daemon:/usr/sbin:/bin/false
+nobody:x:65534:65534:nobody:/nonexistent:/bin/false
+PASSWD
+cat > "$pkgdir/etc/group" <<'GROUP'
+root:x:0:
+daemon:x:1:
+nogroup:x:65534:
+GROUP
+cat > "$pkgdir/etc/shadow" <<'SHADOW'
+root:*:19000:0:99999:7:::
+daemon:*:19000:0:99999:7:::
+nobody:*:19000:0:99999:7:::
+SHADOW
+chmod 644 "$pkgdir/etc/passwd" "$pkgdir/etc/group"
+chmod 640 "$pkgdir/etc/shadow"
+cat > "$pkgdir/etc/nsswitch.conf" <<'NSS'
+passwd: files
+group: files
+shadow: files
+hosts: files dns
+networks: files
+protocols: files
+services: files
+ethers: files
+netmasks: files
+NSS
+install -d "$pkgdir/etc/scrab"
+echo "0.1" > "$pkgdir/etc/scrab/release"

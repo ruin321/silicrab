@@ -17,7 +17,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 stage="$work/root"
-mkdir -p "$stage"/{bin,sbin,etc/scrab,proc,sys,dev,tmp,root,usr/bin,usr/sbin,opt/silicrab/repo,var/lib/scrab,var/cache/scrab,usr/share/silicrab}
+mkdir -p "$stage"/{bin,sbin,etc/scrab,proc,sys,dev,tmp,root,usr/bin,usr/sbin,opt/silicrab/repo,var/lib/scrab,var/cache/scrab,var/log,var/spool,var/lock,var/lib/misc,run/lock,usr/local/bin,usr/local/sbin,usr/share/silicrab}
 
 SX=${SX:-$root/bin/sx-linux-amd64}
 [ -x "$SX" ] || { echo "sx not found: $SX (run userland/build.sh)" >&2; exit 1; }
@@ -85,11 +85,17 @@ MOTD
 # demo packages: static ones (they must not depend on the host's libc) plus a
 # meta package that exercises dependency solving
 mkdir -p "$work/repo"
-for r in image/recipes/helloapp image/recipes/suite; do
+for r in image/recipes/base-files image/recipes/helloapp image/recipes/suite; do
     "$root/bin/scrab" --root "$work/buildroot" build --outdir "$work/repo" "$root/$r" >/dev/null
 done
 cp "$work"/repo/*.scb "$stage/opt/silicrab/repo/"
 "$root/bin/scrab" --root "$stage" mkrepo "$stage/opt/silicrab/repo" --name official >/dev/null
+
+# The live system gets the distro's own base-files (identity, /etc/passwd,
+# /var/log and friends) installed through scrab, so it looks like an installed
+# system instead of a heap of unpacked files.
+"$root/bin/scrab" --root "$stage" sync >/dev/null 2>&1 || true
+"$root/bin/scrab" --root "$stage" install -y base-files >/dev/null
 
 # The installer payload: the installer talks users through an install, and it
 # needs the rootfs, the kernel and GRUB's two stages from inside the image.

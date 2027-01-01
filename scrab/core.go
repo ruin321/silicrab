@@ -491,6 +491,10 @@ func (s *Solver) Preflight(plan *Plan) (map[string]*SCBHeader, error) {
 			}
 			claims[f.Path] = e.Pkg.Name
 			if owner, ok := s.db.Owner(f.Path); ok && owner != e.Pkg.Name {
+				if s.mayTakeOverConfig(e.Pkg, owner, f.Path) {
+					warn("%s: takes over %s from the base system (%s)", e.Pkg.Name, f.Path, owner)
+					continue
+				}
 				return nil, fmt.Errorf("file conflict: %s is already owned by installed package %s", f.Path, owner)
 			}
 		}
@@ -507,6 +511,53 @@ func (s *Solver) Preflight(plan *Plan) (map[string]*SCBHeader, error) {
 		}
 	}
 	return headers, nil
+}
+
+// mayTakeOverConfig decides whether an imported package may replace a file the
+// base system already owns. The one case this exists for: /etc is config data,
+// and the libc package built here happens to own a few files there (/etc/rpc,
+// /etc/protocols, ...) that Ubuntu also ships. Two distros' copies of a table
+// like that cannot coexist, and the imported one is the one the imported
+// packages expect, so the import wins -- for /etc only, and only over a native
+// package, never over another import. Anything the loader or init needs keeps
+// the base system's copy.
+func (s *Solver) mayTakeOverConfig(incoming *Package, owner string, path string) bool {
+	if !isForeignFormat(incoming) {
+		return false
+	}
+	if !strings.HasPrefix(path, "/etc/") {
+		return false
+	}
+	switch path {
+	case "/etc/ld.so.conf", "/etc/ld.so.cache", "/etc/passwd", "/etc/group",
+		"/etc/fstab", "/etc/profile", "/etc/inittab":
+		return false
+	}
+	ip, ok := s.db.Get(owner)
+	if !ok {
+		return false
+	}
+	return s.isBaseSystem(ip.Pkg)
+}
+
+// isBaseSystem reports whether this package is part of what Silicrab builds
+// itself -- the C library, the shell, the core utilities -- as opposed to
+// something imported from another distribution. Imported packages never give
+// up their files to each other through an exemption like this one.
+func (s *Solver) isBaseSystem(p *Package) bool {
+	if !isForeignFormat(p) {
+		return true
+	}
+	if s.cfg.isProtected(p.Name) {
+		return true
+	}
+	for _, prov := range p.Provides {
+		name := ParseDepSpec(prov).Name
+		if name != "" && s.cfg.isProtected(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // markDegraded flips the stored flag so `scrab check` can report the package
@@ -636,6 +687,12 @@ func (s *Solver) Execute(plan *Plan, headers map[string]*SCBHeader, opts ExecOpt
 			return err
 		}
 		tx.Commit()
+		// Publish this package's libraries before its postinst runs: scriptlets
+		// call their own binaries (fc-cache, update-desktop-database, gtk-update-
+		// icon-cache) and those need the loader to see what was just unpacked.
+		if n, err := linkForeignLibs(s.cfg); err == nil && n > 0 && s.cfg.Verbose {
+			info("%s: published %d libraries for the loader", pkg.Name, n)
+		}
 		if len(pkg.Alternatives) > 0 {
 			if err := registerAlternatives(s.cfg, pkg); err != nil {
 				return err

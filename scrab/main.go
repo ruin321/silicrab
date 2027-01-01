@@ -522,6 +522,11 @@ func cmdInstall(cfg *Config, targets []string, opts installOpts) error {
 		return err
 	}
 	info("transaction finished: %d package(s)", len(plan.Entries))
+	if n, err := linkForeignLibs(cfg); err != nil {
+		warn("could not publish imported libraries to the loader: %v", err)
+	} else if n > 0 {
+		info("published %d imported libraries where the loader looks for them", n)
+	}
 	if !rootHasLibc(cfg) {
 		// Do not let "transaction finished" read as "you have working programs":
 		// the warnings above already named the loaders that are missing, this

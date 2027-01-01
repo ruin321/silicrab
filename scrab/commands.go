@@ -480,7 +480,7 @@ func cmdCheck(cfg *Config) error {
 	bad := 0
 	for _, ip := range db.All() {
 		if ip.Pkg.Degraded {
-			fmt.Printf("degraded %s (%s): post-install hook failed, rerun: scrab reinstall %s\n",
+			fmt.Printf("degraded %s (%s): post-install hook failed, rerun: scrab install --force %s\n",
 				ip.Pkg.Ver().String(), ip.Pkg.Name, ip.Pkg.Name)
 			bad++
 		}

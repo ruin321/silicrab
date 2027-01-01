@@ -30,14 +30,14 @@ type shell struct {
 	curErr   io.Writer
 	heredocs []heredocBody
 	funcs    map[string]node
-	jobs    []*bgJob
-	traps   map[string]string
-	loop    int
-	brk     int
-	cont    int
-	inFunc  int
-	retNow  bool
-	retCode int
+	jobs     []*bgJob
+	traps    map[string]string
+	loop     int
+	brk      int
+	cont     int
+	inFunc   int
+	retNow   bool
+	retCode  int
 }
 
 type bgJob struct {
@@ -1124,7 +1124,8 @@ func expandPrompt(p string) string {
 func isBuiltinName(name string) bool {
 	switch name {
 	case "cd", "exit", "export", "unset", "pwd", "echo", "type", "umask", ".", "source", "set",
-		"break", "continue", "return", "shift", "jobs", "wait", "read", ":", "eval", "exec":
+		"break", "continue", "return", "shift", "jobs", "wait", "read", ":", "eval", "exec",
+		"command":
 		return true
 	}
 	return false
@@ -1168,6 +1169,57 @@ func (sh *shell) builtin(argv []string, in io.Reader, out, errw io.Writer) (int,
 	case "unset":
 		for _, a := range argv[1:] {
 			os.Unsetenv(a)
+		}
+		return 0, true
+	case "command":
+		// `command -v name` is how most desktop and init scripts test for a
+		// program, and `command name ...` is how they run one past a shell
+		// function. Neither works without this builtin: startxfce4 checks for
+		// dbus-launch that way before doing anything.
+		args := argv[1:]
+		wantPath := false
+		for len(args) > 0 {
+			switch args[0] {
+			case "-v", "-V":
+				wantPath = true
+				args = args[1:]
+				continue
+			case "--":
+				args = args[1:]
+			}
+			break
+		}
+		if len(args) == 0 {
+			return 0, true
+		}
+		if wantPath {
+			code := 0
+			for _, a := range args {
+				if p, err := lookPath(a); err == nil {
+					fmt.Fprintln(out, p)
+				} else if _, ok := applets[a]; ok {
+					fmt.Fprintln(out, a)
+				} else if _, ok := sh.funcs[a]; ok {
+					fmt.Fprintln(out, a)
+				} else {
+					code = 1
+				}
+			}
+			return code, true
+		}
+		c, err := buildCmd(args)
+		if err != nil {
+			fmt.Fprintf(errw, "sh: %v\n", err)
+			return 127, true
+		}
+		c.Stdin, c.Stdout, c.Stderr = in, out, errw
+		if err := c.Run(); err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				return ee.ExitCode(), true
+			}
+			fmt.Fprintf(errw, "sh: %v\n", err)
+			return 126, true
 		}
 		return 0, true
 	case "pwd":

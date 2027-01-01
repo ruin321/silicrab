@@ -267,17 +267,18 @@ func shimDpkg(cfg *Config, args []string) error {
 		c := debVercmp(a, b)
 		ok := false
 		switch op {
-		case "lt":
+		// dpkg's own writing plus the -nl forms ("not later") some postinsts use
+		case "lt", "lt-nl":
 			ok = c < 0
-		case "le":
+		case "le", "le-nl":
 			ok = c <= 0
 		case "eq":
 			ok = c == 0
 		case "ne":
 			ok = c != 0
-		case "ge":
+		case "ge", "ge-nl":
 			ok = c >= 0
-		case "gt":
+		case "gt", "gt-nl":
 			ok = c > 0
 		default:
 			return fmt.Errorf("dpkg: unknown comparison %q", op)
@@ -425,6 +426,11 @@ func shimDiversion(cfg *Config, args []string) error {
 // ---- update-alternatives ----
 
 func shimAlternatives(cfg *Config, args []string) error {
+	// dpkg's update-alternatives accepts global options before the action, and
+	// real postinsts use them (gawk: `update-alternatives --quiet --install ...`).
+	// They only control verbosity or where the admin files live, so they are
+	// dropped here rather than rejected.
+	args = stripAltGlobalOpts(args)
 	if len(args) == 0 {
 		return fmt.Errorf("update-alternatives: no action")
 	}
@@ -471,6 +477,32 @@ func shimAlternatives(cfg *Config, args []string) error {
 		return removeAlternativePath(cfg, args[1], "")
 	}
 	return fmt.Errorf("update-alternatives %s: not supported by the shim", args[0])
+}
+
+// stripAltGlobalOpts drops update-alternatives' global options, keeping the
+// action and its operands.
+func stripAltGlobalOpts(args []string) []string {
+	withArg := map[string]bool{
+		"--altdir": true, "--admindir": true, "--instdir": true,
+		"--log": true, "--root": true,
+	}
+	plain := map[string]bool{
+		"--quiet": true, "-q": true, "--verbose": true, "--debug": true,
+		"--force": true,
+	}
+	for len(args) > 0 {
+		a := args[0]
+		if plain[a] {
+			args = args[1:]
+			continue
+		}
+		if withArg[a] && len(args) >= 2 {
+			args = args[2:]
+			continue
+		}
+		break
+	}
+	return args
 }
 
 func removeAlternativePath(cfg *Config, name, path string) error {
@@ -848,9 +880,19 @@ func shimLdconfig(cfg *Config, args []string) error {
 			return nil
 		}
 	}
-	// build a minimal but real cache: ldconfig's binary format is not worth
-	// reimplementing, so rebuild the symlink farm and let glibc fall back to
-	// /etc/ld.so.conf scanning when no cache exists
-	warn("ldconfig: no ldconfig in the root; libraries keep working through /etc/ld.so.conf paths")
+	// The root has no ldconfig of its own. Its cache format is not worth
+	// reimplementing here, and it is not needed: publishing each library under
+	// the soname the loader asks for, in a directory the loader searches, gets
+	// the same effect and keeps working without any cache at all.
+	n, err := linkForeignLibs(cfg)
+	if err != nil {
+		warn("ldconfig: publishing imported libraries: %v", err)
+		return nil
+	}
+	if n == 0 {
+		warn("ldconfig: no ldconfig in the root and no imported libraries to publish")
+		return nil
+	}
+	info("ldconfig: published %d imported libraries where the loader looks for them", n)
 	return nil
 }

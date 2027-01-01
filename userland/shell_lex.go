@@ -742,6 +742,16 @@ func preprocessHeredocs(src string) (string, []heredocBody, error) {
 				}
 				continue
 			}
+			// A '#' that starts a word begins a comment, and a comment is not
+			// parsed -- package scripts say things like "upgrades from << 4.38"
+			// and that "<< 4.38" is prose, not a here-document.
+			if c == '#' && (j == 0 || line[j-1] == ' ' || line[j-1] == '\t' ||
+				line[j-1] == ';' || line[j-1] == '&' || line[j-1] == '|' ||
+				line[j-1] == '(' || line[j-1] == '\n') {
+				b.WriteString(line[j:])
+				j = len(line)
+				break
+			}
 			if strings.HasPrefix(line[j:], "<<") && !strings.HasPrefix(line[j:], "<<<") {
 				k := j + 2
 				stripTabs := false

@@ -32,9 +32,9 @@ BS=${BUILD_SCRAB:-$root/bin/scrab}
 # the demo package: a compiled static C program on x86_64, a shell script where
 # we have no cross libc to link against
 if [ "$ARCH" = amd64 ]; then
-    recipes="image/recipes/helloapp image/recipes/suite"
+    recipes="image/recipes/base-files image/recipes/helloapp image/recipes/suite"
 else
-    recipes="image/recipes/helloapp-sh image/recipes/suite-sh"
+    recipes="image/recipes/base-files image/recipes/helloapp-sh image/recipes/suite-sh"
 fi
 
 [ -x "$SX" ]    || { echo "sx not found: $SX (run userland/build.sh)" >&2; exit 1; }
@@ -212,6 +212,11 @@ require_signature = false
 name = "official"
 url = "file:///opt/silicrab/repo"
 EOF
+
+# the installed system carries the distro's base-files (identity, /etc/passwd,
+# /var/log): packages installed later write logs and look users up
+"$BS" --root "$stage" sync >/dev/null 2>&1 || true
+"$BS" --root "$stage" install -y base-files >/dev/null 2>&1 || true
 
 [ -f "$root/assets/logo/sic-256.png" ] && install -m644 "$root/assets/logo/sic-256.png" "$stage/usr/share/silicrab/logo.png"
 

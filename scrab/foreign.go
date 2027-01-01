@@ -64,8 +64,10 @@ type altEntry struct {
 }
 
 var (
-	reAltInstall = regexp.MustCompile(`update-alternatives\s+(?:--install|-i)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)`)
-	reAltRemove  = regexp.MustCompile(`update-alternatives\s+(?:--remove|-r)\s+(\S+)\s+(\S+)`)
+	reAltInstall = regexp.MustCompile(`update-alternatives\s+(?:(?:--quiet|--verbose|--debug|--force)\s+)*` +
+		`(?:--install|-i)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)`)
+	reAltRemove = regexp.MustCompile(`update-alternatives\s+(?:(?:--quiet|--verbose|--debug|--force)\s+)*` +
+		`(?:--remove|-r)\s+(\S+)\s+(\S+)`)
 )
 
 // translateScriptlets turns the high-frequency patterns into native hooks and
@@ -355,7 +357,7 @@ func cmdAlternatives(cfg *Config) error {
 // root and the root really has a shell.
 // maintScriptArgs is what dpkg hands a maintainer script as $1. Scripts branch
 // on it (`case "$1" in configure)`) and refuse to work without it: debianutils'
-// postinst exits 1 with "postinst called with unknown argument ''" when $1 is
+// postinst exits 1 with "postinst called with unknown argument ”" when $1 is
 // empty, which is how a correct install turns into a degraded package.
 func maintScriptArgs(name string) []string {
 	switch name {

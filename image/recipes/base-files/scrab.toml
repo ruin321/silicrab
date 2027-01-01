@@ -1,0 +1,9 @@
+[package]
+name        = "base-files"
+version     = "14silicrab1"
+release     = 1
+arch        = "x86_64"
+description = "Silicrab base files: identity, issue and the split-/usr marker"
+url         = "https://silicrab.org/"
+license     = ["MIT"]
+groups      = ["core"]

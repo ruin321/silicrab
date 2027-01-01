@@ -445,8 +445,22 @@ func isLocalURL(u string) bool {
 	return strings.HasPrefix(u, "file://") || strings.HasPrefix(u, "/") || strings.HasPrefix(u, "./") || strings.HasPrefix(u, "../")
 }
 
+// localURLRoot is the prefix a local repository URL resolves against. It is the
+// target root, not the host's: a repo configured as file:///opt/silicrab/repo is
+// talking about the system being built or installed, so running scrab with
+// --root /some/stage has to look in /some/stage/opt/silicrab/repo. Without this
+// `scrab --root <stage> sync` silently looked at the host's own /opt.
+var localURLRoot = "/"
+
 func localPath(u string) string {
-	return strings.TrimPrefix(u, "file://")
+	p := strings.TrimPrefix(u, "file://")
+	if p == "" {
+		return p
+	}
+	if localURLRoot != "" && localURLRoot != "/" && strings.HasPrefix(p, "/") {
+		return filepath.Join(localURLRoot, p)
+	}
+	return p
 }
 
 func urlJoin(base, name string) string {

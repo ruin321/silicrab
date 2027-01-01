@@ -97,9 +97,19 @@ func (c *Config) Path(p string) string {
 	return filepath.Join(c.Root, p)
 }
 
-func (c *Config) DBDir() string       { return c.Path(c.DBPath) }
-func (c *Config) LocalDir() string    { return filepath.Join(c.DBDir(), "local") }
-func (c *Config) SyncDir() string     { return filepath.Join(c.DBDir(), "sync") }
+func (c *Config) DBDir() string    { return c.Path(c.DBPath) }
+func (c *Config) LocalDir() string { return filepath.Join(c.DBDir(), "local") }
+func (c *Config) SyncDir() string  { return filepath.Join(c.DBDir(), "sync") }
+
+// setLocalURLRoot keeps local repository URLs resolving inside the target root.
+func (c *Config) setLocalURLRoot() {
+	if c.Root == "" || c.Root == "/" {
+		localURLRoot = "/"
+		return
+	}
+	localURLRoot = filepath.Clean(c.Root)
+}
+
 func (c *Config) PkgCacheDir() string { return filepath.Join(c.Path(c.Cachedir), "pkgs") }
 func (c *Config) SrcCacheDir() string { return filepath.Join(c.Path(c.Cachedir), "src") }
 func (c *Config) BuildDir() string    { return filepath.Join(c.Path(c.Cachedir), "build") }
@@ -125,6 +135,7 @@ func LoadConfig(root, path string) (*Config, error) {
 		root = "/"
 	}
 	root = filepath.Clean(root)
+	localURLRoot = root
 	if path == "" {
 		path = filepath.Join(root, "etc/scrab/scrab.toml")
 	}
