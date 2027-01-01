@@ -93,10 +93,13 @@ func cmdInit(args []string) int {
 		say("silicrab init: installer left, dropping to the shell")
 	}
 
-	// A framebuffer is worth more than the kernel's text console: sx draws its
-	// own terminal there (own font, own grid that fits the panel, zoom, scroll
-	// back). Only fall through to fbcon when the panel is unusable.
-	if hasPanel() {
+	// The kernel's own console is the default: at 1280x800 with fbcon's
+	// TER16x32 font it is a large, readable 80x50 grid, and it is the one
+	// place kernel messages and a panic dump show up. sx's own terminal is
+	// better on a small panel (fits the grid, zoom, scrollback) but it paints
+	// over the kernel log, so it is opt-in: `sx.console=sx` on the command
+	// line, or the `console` applet from a shell.
+	if cmdlineValue("sx.console") == "sx" && hasPanel() {
 		if code := runFramebufferConsole(); code >= 0 {
 			return code
 		}

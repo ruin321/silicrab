@@ -182,13 +182,16 @@ cat > "$stage/etc/motd" <<EOF
 
   Silicrab Linux 0.1 "SiC"   --  Silicon + Carbon = SiC   ($suffix)
 
-  sx --applets          every command is an applet
-  scrab search hello    list the demo packages
-  scrab install -y suite
-  helloapp              run what scrab installed
 
-  F11/F12 zoom  F8 re-fit  Shift+PgUp scroll
-  F10 leaves the terminal for the kernel console
+  Silicrab Linux 0.1 "SiC"   --   SiC = Silicon + Carbon
+
+  sx --applets         every command is an applet
+  scrab search hello   list the demo packages
+  scrab install -y suite
+  helloapp             run what scrab installed
+
+  sx console           big-font terminal, F11/F12 zoom
+  sync; poweroff       never pull the plug: no journal
 
 EOF
 

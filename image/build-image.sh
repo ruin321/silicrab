@@ -77,8 +77,8 @@ cat > "$stage/etc/motd" <<'MOTD'
   scrab install -y suite
   helloapp             run what scrab installed
 
-  F11/F12 zoom  F8 re-fit  Shift+PgUp scroll
-  F10 leaves the terminal for the kernel console
+  sx console           big-font terminal, F11/F12 zoom
+  sync; poweroff       never pull the plug: no journal
 
 MOTD
 

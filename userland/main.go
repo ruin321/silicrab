@@ -71,6 +71,7 @@ func init() {
 	"test":     cmdTest,
 	"[":        cmdTest,
 	"poweroff": cmdPoweroff,
+	"console":  cmdConsole,
 	"reboot":   cmdReboot,
 	"halt":     cmdHalt,
 	"mkfs.ext2": cmdMkfsExt2,

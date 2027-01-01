@@ -48,6 +48,11 @@ menuentry "Silicrab Linux 0.1 (SiC) - live" {
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
+menuentry "Silicrab Linux 0.1 (SiC) - live (sx terminal)" {
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet loglevel=3 consoleblank=0 fbcon=nodefer fbcon=font:TER16x32 sx.console=sx
+    initrd /boot/silicrab-initramfs.cpio.gz
+}
+
 menuentry "Silicrab Linux 0.1 (SiC) - live (text installer)" {
     linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet loglevel=3 consoleblank=0 fbcon=nodefer fbcon=font:TER16x32 sx.install=text
     initrd /boot/silicrab-initramfs.cpio.gz

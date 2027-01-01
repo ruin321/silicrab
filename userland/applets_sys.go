@@ -275,6 +275,17 @@ func doReboot(cmd int) int {
 	return 0
 }
 
+// console: hand the panel to sx's own framebuffer terminal. Run it from the
+// kernel console when a small panel needs a grid that fits (F11/F12 zoom,
+// Shift+PgUp scrollback); F10 gives the panel back to fbcon.
+func cmdConsole(args []string) int {
+	if code := runFramebufferConsole(); code >= 0 {
+		return code
+	}
+	fmt.Fprintln(os.Stderr, "console: no usable framebuffer, staying on the kernel console")
+	return 1
+}
+
 func cmdPoweroff(args []string) int { return doReboot(syscall.LINUX_REBOOT_CMD_POWER_OFF) }
 func cmdReboot(args []string) int   { return doReboot(syscall.LINUX_REBOOT_CMD_RESTART) }
 func cmdHalt(args []string) int     { return doReboot(syscall.LINUX_REBOOT_CMD_HALT) }
