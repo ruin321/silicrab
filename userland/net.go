@@ -62,13 +62,13 @@ func cmdDhcp(args []string) int {
 // ensureNetwork is what init calls: if the interface has no IPv4 address yet,
 // ask for one, then make sure a working resolver is in place.
 func ensureNetwork() {
-	fixResolver()
+	fixResolver(nil)
 	for _, iface := range []string{"eth0", "enp0s3", "ens3"} {
 		if _, err := os.Stat("/sys/class/net/" + iface); err != nil {
 			continue
 		}
 		if ip, err := ifaceIPv4(iface); err == nil && ip != nil && !ip.IsUnspecified() {
-			fixResolver()
+			fixResolver(nil)
 			return
 		}
 		// Under emulation the NIC only starts its link watchdog once it is
@@ -84,21 +84,36 @@ func ensureNetwork() {
 			continue
 		}
 		fmt.Printf("init: network up on %s: %s gw %s\n", iface, lease.ip, lease.router)
-		fixResolver()
+		fixResolver(lease.dns)
 		return
 	}
 }
 
-// fixResolver replaces a dangling /etc/resolv.conf (runtimes symlink it to a
-// file they forgot to mount) with something usable.
-func fixResolver() {
-	if f, err := os.Open("/etc/resolv.conf"); err == nil {
-		f.Close()
-		return
+// fixResolver writes /etc/resolv.conf from what the DHCP lease actually
+// handed out. A rootfs that ships a hardcoded resolver is wrong on most
+// networks: under QEMU's user-mode networking, for instance, only 10.0.2.3
+// answers, so nameserver 1.1.1.1 resolves nothing and every sync dies with
+// "no such host". Only fall back to public resolvers when the lease carried
+// no option 6 at all, and leave a file with a nameserver alone in that case.
+func fixResolver(dns []net.IP) {
+	var body strings.Builder
+	for _, ip := range dns {
+		if ip == nil {
+			continue
+		}
+		fmt.Fprintf(&body, "nameserver %s\n", ip)
+	}
+	if body.Len() == 0 {
+		if f, err := os.Open("/etc/resolv.conf"); err == nil {
+			f.Close()
+			return
+		}
+		body.WriteString("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
 	}
 	os.Remove("/etc/resolv.conf")
-	body := "nameserver 1.1.1.1\nnameserver 8.8.8.8\n"
-	_ = os.WriteFile("/etc/resolv.conf", []byte(body), 0644)
+	if err := os.WriteFile("/etc/resolv.conf", []byte(body.String()), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "init: /etc/resolv.conf: %v\n", err)
+	}
 }
 
 func joinIPs(ips []net.IP) string {

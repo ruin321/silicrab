@@ -816,17 +816,11 @@ func verifyWithGPGV(keyring, signed, detached string) error {
 }
 
 // syncDebRepo fetches dists/<suite>/InRelease and the Packages file it vouches
-// for, verifying the checksum chain before trusting a single line of it.
+// for, verifying the checksum chain before trusting a single line of it. Both
+// fields may name several entries ("jammy,noble", "main,universe"): every
+// combination is fetched and the result merged into one index.
 func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 	arch := debArchOf(cfg.Arch)
-	suite := r.Suite
-	if suite == "" {
-		suite = "stable"
-	}
-	comp := r.Component
-	if comp == "" {
-		comp = "main"
-	}
 	base := strings.TrimRight(r.URL, "/")
 	if alt := ubuntuPortsBase(base, arch); alt != base {
 		// Ubuntu publishes amd64 and i386 in /ubuntu and everything else
@@ -839,81 +833,36 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
+	suites := splitList(r.Suite, "stable")
+	comps := splitComponents(r.Component)
 
-	// 1. signed Release data. sigOK stays false unless gpgv actually accepted
-	// the signature, so the final summary can say which of the two happened.
-	inrel := filepath.Join(dir, "InRelease")
-	releasePath := inrel
-	haveSigned := false
-	sigOK := false
-	if err := fetchTo(base+"/dists/"+suite+"/InRelease", inrel); err == nil {
-		haveSigned = true
-	} else {
-		// older archives only ship Release + Release.gpg
-		rel := filepath.Join(dir, "Release")
-		sig := filepath.Join(dir, "Release.gpg")
-		if err2 := fetchTo(base+"/dists/"+suite+"/Release", rel); err2 != nil {
-			return nil, fmt.Errorf("%s: cannot fetch dists/%s/InRelease: %v", r.Name, suite, err)
-		}
-		if err2 := fetchTo(base+"/dists/"+suite+"/Release.gpg", sig); err2 != nil {
-			return nil, fmt.Errorf("%s: cannot fetch dists/%s/Release.gpg: %v", r.Name, suite, err2)
-		}
-		if err2 := verifyWithGPGV(r.Keyring, rel, sig); err2 == nil {
-			haveSigned = true
-		} else if cfg.RequireSignature {
-			return nil, fmt.Errorf("%s: %w", r.Name, err2)
-		} else {
-			warn("%s: %v (require_signature = false, trusting the checksum chain only)", r.Name, err2)
-		}
-		releasePath = rel
-	}
-	if haveSigned && r.Keyring != "" {
-		if err := verifyWithGPGV(r.Keyring, releasePath, ""); err != nil {
-			if cfg.RequireSignature {
-				return nil, fmt.Errorf("%s: %w", r.Name, err)
-			}
-			warn("%s: %v", r.Name, err)
-		} else {
-			sigOK = true
-			info("%s: Release signature OK (%s)", r.Name, filepath.Base(r.Keyring))
-		}
-	} else if haveSigned && cfg.RequireSignature && r.Keyring == "" {
-		return nil, fmt.Errorf("%s: this is a deb repository, set keyring = \"...\" in [[repo]] (or require_signature = false) -- refusing to trust unsigned metadata", r.Name)
-	}
-
-	relData, err := os.ReadFile(releasePath)
-	if err != nil {
-		return nil, err
-	}
-	hashes := parseReleaseHashes(relData)
-	if len(hashes) == 0 {
-		return nil, fmt.Errorf("%s: %s has no SHA256 section", r.Name, filepath.Base(releasePath))
-	}
-
-	// 2. Packages, one release file per component. A repo may name several
-	// (--component main,universe): xfce4 and most desktop packages live in
-	// universe, so a main-only index answers "no packages matched xfce4".
-	comps := splitComponents(comp)
 	var pkgs []*Package
-	var got []string
-	for _, c := range comps {
-		path, err := fetchDebPackages(base, suite, c, arch, hashes, dir, r.Name, releasePath)
+	var parts []string
+	verified := true
+	fetched := 0
+	var firstErr error
+	for _, suite := range suites {
+		p, got, sigOK, err := syncDebSuite(cfg, r, base, arch, suite, comps, dir)
 		if err != nil {
-			if len(comps) == 1 {
+			if len(suites) == 1 {
 				return nil, err
 			}
-			warn("%s: skipping component %s: %v", r.Name, c, err)
+			warn("%s: skipping suite %s: %v", r.Name, suite, err)
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		raw, err := readPackagesFile(path)
-		if err != nil {
-			return nil, err
-		}
-		pkgs = append(pkgs, parseDebPackages(raw)...)
-		got = append(got, c)
+		pkgs = append(pkgs, p...)
+		parts = append(parts, suite+"/"+strings.Join(got, ","))
+		verified = verified && sigOK
+		fetched++
 	}
-	if len(got) == 0 {
-		return nil, fmt.Errorf("%s: no component of %s yielded a Packages file", r.Name, comp)
+	if fetched == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("%s: no suite of %q yielded a Packages file", r.Name, r.Suite)
 	}
 	ix := &Index{
 		Repo:       r.Name,
@@ -922,12 +871,111 @@ func syncDebRepo(cfg *Config, r Repo) (*Index, error) {
 		Arch:       arch,
 		Packages:   pkgs,
 	}
-	if sigOK {
-		info("%s: %d package(s) from %s/%s/%s (Release signature verified, Packages sha256 matches)", r.Name, len(pkgs), suite, strings.Join(got, ","), arch)
+	where := strings.Join(parts, " + ") + "/" + arch
+	if verified {
+		info("%s: %d package(s) from %s (Release signature verified, Packages sha256 matches)", r.Name, len(pkgs), where)
 	} else {
-		info("%s: %d package(s) from %s/%s/%s (Packages sha256 matches the Release file; Release signature not verified)", r.Name, len(pkgs), suite, strings.Join(got, ","), arch)
+		info("%s: %d package(s) from %s (Packages sha256 matches the Release file; Release signature not verified)", r.Name, len(pkgs), where)
 	}
 	return ix, nil
+}
+
+// syncDebSuite does the work for one suite: signed Release, then one Packages
+// file per component, each checked against the sha256 the Release promises.
+func syncDebSuite(cfg *Config, r Repo, base, arch, suite string, comps []string, dir string) ([]*Package, []string, bool, error) {
+	// 1. signed Release data. sigOK stays false unless gpgv actually accepted
+	// the signature, so the final summary can say which of the two happened.
+	inrel := filepath.Join(dir, "InRelease."+suite)
+	releasePath := inrel
+	haveSigned := false
+	sigOK := false
+	if err := fetchTo(base+"/dists/"+suite+"/InRelease", inrel); err == nil {
+		haveSigned = true
+	} else {
+		// older archives only ship Release + Release.gpg
+		rel := filepath.Join(dir, "Release."+suite)
+		sig := filepath.Join(dir, "Release.gpg."+suite)
+		if err2 := fetchTo(base+"/dists/"+suite+"/Release", rel); err2 != nil {
+			return nil, nil, false, fmt.Errorf("%s: cannot fetch dists/%s/InRelease: %v", r.Name, suite, err)
+		}
+		if err2 := fetchTo(base+"/dists/"+suite+"/Release.gpg", sig); err2 != nil {
+			return nil, nil, false, fmt.Errorf("%s: cannot fetch dists/%s/Release.gpg: %v", r.Name, suite, err2)
+		}
+		if err2 := verifyWithGPGV(r.Keyring, rel, sig); err2 == nil {
+			haveSigned = true
+		} else if cfg.RequireSignature {
+			return nil, nil, false, fmt.Errorf("%s: %w", r.Name, err2)
+		} else {
+			warn("%s: %v (require_signature = false, trusting the checksum chain only)", r.Name, err2)
+		}
+		releasePath = rel
+	}
+	if haveSigned && r.Keyring != "" {
+		if err := verifyWithGPGV(r.Keyring, releasePath, ""); err != nil {
+			if cfg.RequireSignature {
+				return nil, nil, false, fmt.Errorf("%s: %w", r.Name, err)
+			}
+			warn("%s: %v", r.Name, err)
+		} else {
+			sigOK = true
+			info("%s: Release signature OK for %s (%s)", r.Name, suite, filepath.Base(r.Keyring))
+		}
+	} else if haveSigned && cfg.RequireSignature && r.Keyring == "" {
+		return nil, nil, false, fmt.Errorf("%s: this is a deb repository, set keyring = \"...\" in [[repo]] (or require_signature = false) -- refusing to trust unsigned metadata", r.Name)
+	}
+
+	relData, err := os.ReadFile(releasePath)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	hashes := parseReleaseHashes(relData)
+	if len(hashes) == 0 {
+		return nil, nil, false, fmt.Errorf("%s: %s has no SHA256 section", r.Name, filepath.Base(releasePath))
+	}
+
+	// 2. Packages, one release file per component. A repo may name several
+	// (--component main,universe): xfce4 and most desktop packages live in
+	// universe, so a main-only index answers "no packages matched xfce4".
+	var pkgs []*Package
+	var got []string
+	for _, c := range comps {
+		path, err := fetchDebPackages(base, suite, c, arch, hashes, dir, r.Name, releasePath)
+		if err != nil {
+			if len(comps) == 1 {
+				return nil, nil, false, err
+			}
+			warn("%s: skipping component %s: %v", r.Name, c, err)
+			continue
+		}
+		raw, err := readPackagesFile(path)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		pkgs = append(pkgs, parseDebPackages(raw)...)
+		got = append(got, c)
+	}
+	if len(got) == 0 {
+		return nil, nil, false, fmt.Errorf("%s: no component of %s yielded a Packages file", r.Name, r.Component)
+	}
+	return pkgs, got, sigOK, nil
+}
+
+// splitList accepts "jammy", "jammy,noble" and "jammy noble", falling back to
+// def when the field is empty.
+func splitList(spec, def string) []string {
+	fields := strings.FieldsFunc(spec, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{def}
+	}
+	return out
 }
 
 // splitComponents accepts "main", "main,universe" and "main universe".
