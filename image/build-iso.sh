@@ -38,10 +38,13 @@ set gfxmode=1024x768x32
 set gfxpayload=keep
 terminal_output gfxterm
 
-# No quiet anywhere: every entry prints at loglevel 8 with initcall_debug, so a
-# boot that stops early says which initcall it stopped in instead of going dark.
+# The default entry boots quietly: a medium that scrolls initcall_debug output
+# over the screen only to have the installer paint over it looks like a fault.
+# fbcon=nodefer lets fbcon take the console immediately, so if anything does go
+# wrong the message is on the panel instead of lost in a graphics mode.
+# The diagnostics entries below keep loglevel 8 + initcall_debug for that job.
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 quiet loglevel=3 fbcon=nodefer
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 

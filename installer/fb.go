@@ -134,6 +134,28 @@ func (c *Canvas) pack(col Color) uint32 {
 		uint32(col.B)>>(8-c.blue.Length)<<c.blue.Offset
 }
 
+// Present copies the whole canvas onto dst in one pass. Drawing straight into
+// the framebuffer exposes every intermediate state -- a gradient being laid down
+// row by row, a card being repainted -- and the eye reads that as the screen
+// flickering. Painting into RAM and copying once makes a repaint atomic.
+func (c *Canvas) Present(dst *Canvas) {
+	if c == dst || dst == nil {
+		return
+	}
+	same := c.bpp == dst.bpp && c.red == dst.red && c.green == dst.green && c.blue == dst.blue
+	if same && c.bpp == 32 {
+		for y := 0; y < c.H && y < dst.H; y++ {
+			copy(dst.pix[y*dst.stride:y*dst.stride+c.W*4], c.pix[y*c.stride:y*c.stride+c.W*4])
+		}
+		return
+	}
+	for y := 0; y < c.H && y < dst.H; y++ {
+		for x := 0; x < c.W && x < dst.W; x++ {
+			dst.set(x, y, c.at(x, y))
+		}
+	}
+}
+
 // at reads the pixel back as 8-bit components so blending has something to mix.
 func (c *Canvas) at(x, y int) Color {
 	if x < 0 || y < 0 || x >= c.W || y >= c.H {

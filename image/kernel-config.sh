@@ -61,6 +61,15 @@ scripts/config --enable FONT_8X16
 # consoles exist at all, which is how we find out where a silent boot stops.
 scripts/config --enable EARLY_PRINTK
 scripts/config --enable EARLY_PRINTK_EFI
+# A live medium that can reach a repository is worth more than one that cannot:
+# the socket layer, TCP/IP and the two NICs QEMU and real machines present. The
+# DHCP client in userland is a plain UDP broadcast, so INET is all it needs.
+scripts/config --enable NET
+scripts/config --enable INET
+scripts/config --enable UNIX
+scripts/config --enable PACKET
+scripts/config --enable E1000
+scripts/config --enable VIRTIO_NET
 scripts/config --enable INPUT_EVDEV
 scripts/config --enable BINFMT_ELF
 scripts/config --enable BINFMT_SCRIPT

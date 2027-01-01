@@ -35,7 +35,8 @@ type keyEvent struct {
 }
 
 type guiApp struct {
-	cv    *Canvas
+	cv    *Canvas // what pages are painted into: a RAM back buffer
+	fb    *Canvas // the real framebuffer, only ever written by Present
 	kb    *os.File
 	page  int
 	sel   int
@@ -264,7 +265,15 @@ func (g *guiApp) button(x, y int, label string, primary bool) {
 	}
 }
 
+// draw paints the current page and puts it on the panel in one copy.
 func (g *guiApp) draw() {
+	g.paint()
+	if g.fb != nil {
+		g.cv.Present(g.fb)
+	}
+}
+
+func (g *guiApp) paint() {
 	cv := g.cv
 	switch g.page {
 	case pageWelcome:
@@ -615,7 +624,10 @@ func guiMain(cfg installConfig) int {
 	}
 	defer kb.Close()
 
-	g := &guiApp{cv: cv, kb: kb, cfg: cfg, host: cfg.Hostname, disks: listDisks()}
+	// Everything is painted into a RAM canvas and copied to the panel once per
+	// frame: a repaint then happens all at once instead of being watched.
+	back := memCanvas(cv.W, cv.H)
+	g := &guiApp{cv: back, fb: cv, kb: kb, cfg: cfg, host: cfg.Hostname, disks: listDisks()}
 	if g.host == "" {
 		g.host = "silicrab"
 	}
