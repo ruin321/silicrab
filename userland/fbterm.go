@@ -445,9 +445,10 @@ type fterm struct {
 
 func newFTerm(fb *framebuf, tty *os.File) *fterm {
 	t := &fterm{fb: fb, tty: tty, fg: colFg, bg: colBg, cursor: true}
-	// Fit the panel instead of guessing: the biggest size that still leaves room
-	// for a normal terminal (>=100 columns, >=28 rows). 1024x768 lands on 14px /
-	// 113x42, 1280x800 on 18px, 1920x1080 on 24px. F11/F12 still override.
+	// Fit the panel instead of guessing, and err on the readable side: the
+	// biggest size that still leaves a sane terminal (>=64 columns, >=20 rows).
+	// A 1024x768 panel then gets 24px / 68x25 rather than a 14px 113-column
+	// hairline; F11 is the way to trade size back for columns.
 	t.resize(t.bestSize())
 	return t
 }
@@ -464,7 +465,7 @@ func (t *fterm) bestSize() int {
 		if g.adv == 0 || g.cellH == 0 {
 			continue
 		}
-		if t.fb.W/g.adv >= 100 && t.fb.H/g.cellH >= 28 {
+		if t.fb.W/g.adv >= 64 && t.fb.H/g.cellH >= 20 {
 			return i
 		}
 	}
@@ -1219,9 +1220,7 @@ func (t *fterm) run() int {
 	if err != nil {
 		exe = "/bin/sx"
 	}
-	// print the greeting inside the pty: the banner used to come from runShell
-	// before the exec, and a terminal with no banner looks like a bare prompt
-	cmd := exec.Command(exe, "sh", "-c", "cat /etc/motd 2>/dev/null; exec sh")
+	cmd := exec.Command(exe, "sh")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -1233,6 +1232,15 @@ func (t *fterm) run() int {
 	}
 	slave.Close()
 	defer master.Close()
+
+	// the greeting is ours to draw: the banner used to come from runShell before
+	// the exec, and pushing it through the pty would make the shell echo it back
+	if b, err := os.ReadFile("/etc/motd"); err == nil {
+		// the pty would have translated NL to CR NL for the shell's output; this
+		// file is fed straight into the parser, so do that translation here or
+		// every line starts where the previous one ended
+		t.feed([]byte(strings.ReplaceAll(string(b), "\n", "\r\n")))
+	}
 
 	out := make(chan []byte, 64)
 	go func() {

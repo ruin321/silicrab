@@ -68,6 +68,19 @@ HOME_URL="https://silicrab.org/"
 EOF
 echo silicrab > "$stage/etc/hostname"
 printf "export PATH=/bin:/sbin:/usr/bin:/usr/sbin\nexport PS1='silicrab:\\w# '\n" > "$stage/etc/profile"
+cat > "$stage/etc/motd" <<'MOTD'
+
+  Silicrab Linux 0.1 "SiC"   --   SiC = Silicon + Carbon
+
+  sx --applets         every command is an applet
+  scrab search hello   list the demo packages
+  scrab install -y suite
+  helloapp             run what scrab installed
+
+  F11/F12 zoom  F8 re-fit  Shift+PgUp scroll
+  F10 leaves the terminal for the kernel console
+
+MOTD
 
 # demo packages: static ones (they must not depend on the host's libc) plus a
 # meta package that exercises dependency solving

@@ -38,6 +38,16 @@ scripts/config --enable RD_GZIP
 # The installer paints a real framebuffer instead of VGA text: vesafb for the
 # screen, evdev for the keyboard and mouse behind it.
 scripts/config --enable FB
+# vesafb only exists when the bootloader handed us a VBE mode. On machines where
+# GRUB stays in text mode (or the firmware refuses 1024x768x32) there is then no
+# /dev/fb0 at all, and the console falls back to 80x25 -- tiny, and no terminal
+# of ours can fix it. bochs-drm sets a mode on QEMU's stdvga by itself.
+scripts/config --enable DRM
+scripts/config --enable DRM_KMS_HELPER
+scripts/config --enable DRM_GEM_SHMEM_HELPER
+scripts/config --enable DRM_BOCHS
+scripts/config --enable DRM_FBDEV_EMULATION
+scripts/config --enable VT_HW_CONSOLE_BINDING
 scripts/config --enable FB_VESA
 scripts/config --enable FB_CFB_FILLRECT
 scripts/config --enable FB_CFB_COPYAREA
