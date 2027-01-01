@@ -304,6 +304,26 @@ func (g *guiApp) draw() {
 			}
 			items = append(items, item{d.Dev, humanSize(d.Size) + "   " + d.Model + usb})
 		}
+		if len(g.disks) == 0 {
+			// Nothing to choose from: a one-item list would put a highlight bar
+			// around "Back" and call it a disk. Say what is wrong instead.
+			_, cy, _, _ := g.layout()
+			lh := cv.LineHeight(sizeBody) + 6
+			y := cy + 146
+			cv.Text(g.cx(), y, sizeBody, "No disk to install on.", colInk)
+			y += lh * 2
+			y += lh * g.wrapped(g.cx(), y, sizeBody,
+				"This machine reports no block device under /sys/block. The disk stack is "+
+					"built into the kernel, so this normally means nothing is attached to it.",
+				colBody, g.cw(), 3)
+			y += lh
+			g.wrapped(g.cx(), y, sizeBody,
+				"Attach a disk and boot this medium again, or go back and install into a "+
+					"container directory instead.",
+				colBody, g.cw(), 2)
+			g.button(cv.W-80, cy+g.layout3()-56, "< Back", false)
+			return
+		}
 		items = append(items, item{"Back", ""})
 		g.list(items, g.sel)
 
@@ -699,6 +719,8 @@ func renderPage(name string, w, h int) *Canvas {
 		g.page, g.sel = pageTarget, 0
 	case "disk":
 		g.page, g.sel = pageDisk, 0
+	case "disk-empty":
+		g.page, g.sel, g.disks = pageDisk, 0, nil
 	case "confirm":
 		g.page, g.sel = pageConfirm, 0
 	case "settings":

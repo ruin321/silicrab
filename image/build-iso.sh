@@ -30,13 +30,18 @@ set default=0
 # a graphical installer needs a real framebuffer: GRUB sets a VBE mode and the
 # kernel inherits it through screen_info, so vesafb has something to map.
 insmod all_video
+# gfxterm is what actually switches the video card: without a graphics terminal,
+# GRUB stays in text mode and gfxpayload=keep has no mode to hand to the kernel,
+# so vesafb never probes and a BIOS machine gets the text installer.
+insmod gfxterm
 set gfxmode=1024x768x32
 set gfxpayload=keep
+terminal_output gfxterm
 
 # No quiet anywhere: every entry prints at loglevel 8 with initcall_debug, so a
 # boot that stops early says which initcall it stopped in instead of going dark.
 menuentry "Silicrab Linux 0.1 (SiC) - live" {
-    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug video=vesafb:1024x768-32@60
+    linux /boot/bzImage console=ttyS0,115200 console=tty0 ignore_loglevel initcall_debug
     initrd /boot/silicrab-initramfs.cpio.gz
 }
 
