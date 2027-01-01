@@ -90,7 +90,17 @@ func cmdInit(args []string) int {
 				say("silicrab init: installer exit status " + strconv.Itoa(ee.ExitCode()))
 			}
 		}
-		say("silicrab init: installer left, dropping to the shell")
+		// Either the installer was quit or Live was chosen: from here on the
+		// medium itself is the system, running out of RAM. Say so once, wrap
+		// the prompt so it keeps saying so.
+		say("silicrab init: live session: the whole system runs from RAM, " +
+			"writes are lost on reboot")
+		// The shell sources /etc/profile on start and that file sets PS1, so
+		// the marker has to be written there as well or it never shows.
+		os.Setenv("PS1", "[live] silicrab:\\w# ")
+		_ = os.WriteFile("/etc/profile", []byte(
+			"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n"+
+				"export PS1='[live] silicrab:\\w# '\n"), 0o644)
 	}
 
 	// The kernel's own console is the default: at 1280x800 with fbcon's

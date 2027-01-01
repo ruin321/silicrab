@@ -130,6 +130,7 @@ func interactive(cfg installConfig) int {
 		pick := s.menu([]string{
 			"Disk       whole disk: MBR + GRUB, boots when done",
 			"Container  unpack a rootfs directory for Droidspaces",
+			"Live       use this medium as the system; nothing is saved",
 			"Quit",
 		}, 0)
 		switch pick {
@@ -172,6 +173,19 @@ func interactive(cfg installConfig) int {
 				}
 				return code
 			}
+		case 2:
+			s.clearBody()
+			s.frame("Live system", "step 1/4", "")
+			s.body("The whole userland already runs from RAM and stays writable:")
+			s.body("scrab can install packages, files can be edited.")
+			s.blank()
+			s.body("%sNothing survives a power-off or reboot.%s", accent, reset)
+			s.blank()
+			s.body("Nothing on any disk is touched.")
+			s.blank()
+			s.body(grey + "Enter  start live session" + reset)
+			readKey()
+			return 1
 		default:
 			return 0
 		}

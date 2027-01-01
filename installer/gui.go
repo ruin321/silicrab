@@ -21,6 +21,7 @@ const (
 	pageSummary
 	pageInstall
 	pageDone
+	pageLive
 )
 
 const (
@@ -212,7 +213,7 @@ func (g *guiApp) wrapped(x, y, size int, s string, col Color, maxw, maxLines int
 
 func (g *guiApp) stepIndex() int {
 	switch g.page {
-	case pageWelcome, pageTarget:
+	case pageWelcome, pageTarget, pageLive:
 		return 0
 	case pageDisk, pageConfirm:
 		return 1
@@ -300,6 +301,7 @@ func (g *guiApp) paint() {
 		g.list([]item{
 			{"Disk", "whole disk: MBR + GRUB, boots when done"},
 			{"Container", "unpack a rootfs directory for Droidspaces"},
+			{"Live", "use this medium as the system; nothing is saved"},
 			{"Quit", "leave the installer"},
 		}, g.sel)
 
@@ -399,6 +401,32 @@ func (g *guiApp) paint() {
 		cv.Text(g.cx(), cy+220, sizeBody, "Remove the medium and boot the machine; GRUB starts it.", colBody)
 		cv.Text(g.cx(), cy+254, sizeSmall, "hostname  "+g.host+"    login  root", colDim)
 		g.button(g.cv.W-80, cy+g.layout3()-56, "Power off", true)
+
+	case pageLive:
+		g.chrome("Live system", "Work on this medium without installing anything.", "enter start   esc back")
+		_, cy, _, _ := g.layout()
+		lines := []string{
+			"You get the running system itself: the whole userland",
+			"is in RAM, writable, so scrab installs packages, files",
+			"can be edited and everything behaves as if it were on",
+			"a disk.",
+			"",
+			"Because it lives in RAM, a power-off or reboot discards",
+			"all of it. That is the point: nothing on any disk is",
+			"touched, and the next boot starts from the same image.",
+			"",
+			"Use it to try a fix or drive scrab without installing.",
+			"",
+			"RAM is the disk: use -m 2048 for big installs.",
+		}
+		for i, l := range lines {
+			col := colBody
+			if i >= 5 && i <= 7 {
+				col = colInk
+			}
+			cv.FitText(g.cx(), cy+118+i*28, sizeBody, l, col, g.cw())
+		}
+		g.button(cv.W-80, cy+g.layout3()-56, "Start live session", true)
 	}
 }
 
@@ -501,7 +529,7 @@ func (g *guiApp) clampSel() {
 	n := 0
 	switch g.page {
 	case pageTarget:
-		n = 3
+		n = 4
 	case pageDisk:
 		n = len(g.disks) + 1
 	case pageConfirm:
@@ -527,6 +555,8 @@ func (g *guiApp) back() {
 		g.page = pageDisk
 	case pageSummary:
 		g.page = pageSettings
+	case pageLive:
+		g.page = pageTarget
 	}
 	g.sel = 0
 }
@@ -545,6 +575,9 @@ func (g *guiApp) enter() {
 			g.toCont = true
 			g.startInstall()
 		case 2:
+			g.page = pageLive
+			g.sel = 0
+		case 3:
 			g.quit = true
 		}
 	case pageDisk:
@@ -570,7 +603,7 @@ func (g *guiApp) enter() {
 		g.sel = 0
 	case pageSummary:
 		g.startInstall()
-	case pageDone:
+	case pageDone, pageLive:
 		g.quit = true
 	case pageInstall:
 		if g.instErr != nil {
