@@ -132,6 +132,14 @@ scripts/config --enable ISO9660_FS
 scripts/config --enable KALLSYMS
 scripts/config --enable JUMP_LABEL
 scripts/config --enable CRC32 2>/dev/null || true
+# The panic screen can only be tried by panicking, and the honest trigger is
+# the one every kernel developer uses: SysRq's "c". It is a live medium with a
+# root shell, so the switch being on does not widen anything a user could not
+# already do.
+scripts/config --enable MAGIC_SYSRQ
+# the panic screen finds the framebuffer through the fb notifier chain
+scripts/config --enable FB_NOTIFY
+scripts/config --set-val MAGIC_SYSRQ_DEFAULT_ENABLE 0x1
 make olddefconfig
 # Second pass: the Terminus font only shows up in .config once FONTS is on,
 # which happens during the olddefconfig above.  Flip it, then settle again.
